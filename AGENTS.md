@@ -126,9 +126,9 @@ InfluxDB, root or systemd:
   InfluxDB writes are tested by monkeypatching
   `influxdb_client.InfluxDBClient`; dry-run output is asserted as exact
   line protocol.
-- InfluxDB field types must stay stable (`humidity` and `wind_direction`
-  are integers, everything else is a float): a type change makes
-  InfluxDB reject the points.
+- InfluxDB field types must stay stable (`humidity`, `wind_direction` and
+  `battery_ok` are integers, everything else is a float): a type change
+  makes InfluxDB reject the points.
 
 Every new feature or bug fix comes with tests. Run the whole suite before
 each commit; it must pass.
