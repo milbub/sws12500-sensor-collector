@@ -25,7 +25,7 @@ Status: **planning** – nothing is implemented yet.
 | Topic | Decision |
 | --- | --- |
 | Protocol | PWS/WU first; WSLink later on a second route active at the same time |
-| Listening port | `80` by default, because firmware 1.0 ignores `:port` in the configured URL; the systemd unit grants `CAP_NET_BIND_SERVICE` so the service still runs unprivileged |
+| Listening port | `80` by default, because with firmware 1.0 the station sends nothing at all when its URL contains `:port`, and port 80 without it; the systemd unit grants `CAP_NET_BIND_SERVICE` so the service still runs unprivileged |
 | HTTP server | Python standard library, single-threaded with timeouts; `influxdb-client` stays the only runtime dependency |
 | Units | Everything is stored in metric units (see [Unit conversion](#unit-conversion)) |
 | Data model | One InfluxDB point per sensor and upload, as in dirigera-sensor-collector |
