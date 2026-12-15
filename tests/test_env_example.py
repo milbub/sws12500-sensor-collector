@@ -7,7 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from sws12500_sensor_collector.config import Settings
+from sws12500_sensor_collector.config import (
+    DEFAULT_LOG_LEVEL,
+    LOG_LEVELS,
+    Settings,
+)
 from sws12500_sensor_collector.sensors import DEFAULT_SENSOR_NAMES
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -16,7 +20,8 @@ ENV_EXAMPLE = PROJECT_DIR / ".env.example"
 README = PROJECT_DIR / "README.md"
 
 ENV_READ_PATTERN = re.compile(
-    r"(?:getenv|env_bool|env_float|env_int|env_csv_set|env_sensor_map)"
+    r"(?:getenv|env_bool|env_float|env_int|env_log_level|env_csv_set"
+    r"|env_sensor_map)"
     r'\(\s*"([A-Z][A-Z0-9_]+)"'
 )
 
@@ -51,6 +56,7 @@ def test_code_reads_known_variables() -> None:
     assert {
         "STATION_ID",
         "SENSOR_NAMES",
+        "LOG_LEVEL",
         "INFLUX_RECOVERY_HOLD_SECONDS",
     } <= variables_read_by_code()
 
@@ -215,12 +221,17 @@ def test_configuration_table_defaults_match_the_code(
             continue
 
         if name == "LOG_LEVEL":
-            source = (SOURCE_DIR / "service.py").read_text(encoding="utf-8")
-            documented = re.fullmatch(r"`(\w+)`", default)
-            assert documented is not None
-            assert re.search(
-                rf'"LOG_LEVEL",\s*"{documented.group(1)}"', source
-            ), default
+            assert default == f"`{DEFAULT_LOG_LEVEL}`"
+            row = re.search(
+                r"^\| `LOG_LEVEL` .*$",
+                README.read_text(encoding="utf-8"),
+                re.MULTILINE,
+            )
+            assert row is not None
+            # The description names exactly the accepted levels.
+            assert set(re.findall(r"`([A-Z]+)`", row.group(0))) == set(
+                LOG_LEVELS
+            )
         elif name == "SENSOR_NAMES":
             # No names are configured; the documented default is the
             # built-in name of every sensor.

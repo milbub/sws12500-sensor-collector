@@ -13,6 +13,7 @@ from sws12500_sensor_collector.config import (
     env_csv_set,
     env_float,
     env_int,
+    env_log_level,
     env_sensor_map,
 )
 
@@ -64,6 +65,44 @@ class TestEnvHelpers:
 
         monkeypatch.delenv("LIST")
         assert env_csv_set("LIST") == frozenset()
+
+
+class TestEnvLogLevel:
+    @pytest.mark.parametrize(
+        "raw, expected",
+        [
+            ("DEBUG", "DEBUG"),
+            ("debug", "DEBUG"),
+            ("  Warning ", "WARNING"),
+            ("ERROR", "ERROR"),
+            ("critical", "CRITICAL"),
+            ("INFO", "INFO"),
+        ],
+    )
+    def test_valid(
+        self, monkeypatch: pytest.MonkeyPatch, raw: str, expected: str
+    ) -> None:
+        monkeypatch.setenv("LOG_LEVEL", raw)
+        assert env_log_level("LOG_LEVEL") == expected
+
+    @pytest.mark.parametrize("raw", ["", "   "])
+    def test_empty_gives_the_default(
+        self, monkeypatch: pytest.MonkeyPatch, raw: str
+    ) -> None:
+        assert env_log_level("LOG_LEVEL") == "INFO"
+
+        monkeypatch.setenv("LOG_LEVEL", raw)
+        assert env_log_level("LOG_LEVEL") == "INFO"
+
+    @pytest.mark.parametrize("raw", ["verbose", "10", "NOTSET", "INFO,DEBUG"])
+    def test_invalid(self, monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+        monkeypatch.setenv("LOG_LEVEL", raw)
+
+        with pytest.raises(
+            ValueError,
+            match="LOG_LEVEL must be one of: DEBUG, INFO, WARNING, ERROR, CRITICAL",
+        ):
+            env_log_level("LOG_LEVEL")
 
 
 class TestEnvSensorMap:

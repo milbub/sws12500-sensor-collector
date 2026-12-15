@@ -244,7 +244,7 @@ lists every variable with its default.
 | `TLS_KEY_FILE` | no | – | PEM private key, only together with `TLS_CERT_FILE`. Unset: the key is read from `TLS_CERT_FILE` |
 | `STATION_TIMEOUT_SECONDS` | no | `300` | Warn when the station is silent for this many seconds; `0` disables the watchdog |
 | `SENSOR_NAMES` | no | `Outdoor`, `Indoor`, `Channel 1`…`Channel 7` | `name` tags as `sensor_id=value` pairs, e.g. `outdoor=Garden,ch1=Cellar`; sensors left out keep their default name |
-| `LOG_LEVEL` | no | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`; `DEBUG` shows every upload as received |
+| `LOG_LEVEL` | no | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`, in any letter case; `DEBUG` shows every upload as received |
 | `INFLUX_ENABLED` | no | `false` | Write points to InfluxDB |
 | `INFLUX_DRY_RUN` | no | `false` | Print line protocol, never connect; overrides `INFLUX_ENABLED` |
 | `INFLUX_URL` | no | `http://localhost:8086` | InfluxDB URL |

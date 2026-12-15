@@ -23,6 +23,11 @@ CHANNEL_SENSOR_IDS = tuple(
 SENSOR_IDS = (OUTDOOR_SENSOR_ID, INDOOR_SENSOR_ID, *CHANNEL_SENSOR_IDS)
 
 
+# Log levels accepted in LOG_LEVEL, case-insensitively.
+LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+DEFAULT_LOG_LEVEL = "INFO"
+
+
 def env_bool(name: str, default: bool = False) -> bool:
     """Read and validate a boolean environment variable."""
     value = os.getenv(name)
@@ -72,6 +77,22 @@ def env_int(name: str, default: int) -> int:
         raise ValueError(
             f"{name} must be an integer; received {value!r}"
         ) from exc
+
+
+def env_log_level(name: str) -> str:
+    """Read and validate a log level; an empty value gives the default."""
+    value = os.getenv(name, "").strip().upper()
+
+    if not value:
+        return DEFAULT_LOG_LEVEL
+
+    if value not in LOG_LEVELS:
+        raise ValueError(
+            f"{name} must be one of: " + ", ".join(LOG_LEVELS)
+            + f"; received {value!r}"
+        )
+
+    return value
 
 
 def env_csv_set(name: str) -> frozenset[str]:

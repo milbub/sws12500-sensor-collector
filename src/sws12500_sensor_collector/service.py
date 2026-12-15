@@ -7,7 +7,6 @@ Run it with the ``sws12500-sensor-collector`` command or
 from __future__ import annotations
 
 import logging
-import os
 import signal
 import threading
 import time as time_module
@@ -15,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from .config import Settings
+from .config import DEFAULT_LOG_LEVEL, Settings, env_log_level
 from .influx import InfluxOutput
 from .protocol import Protocol, parse_upload, redact_credentials
 from .reachability import ReachabilityGate, format_duration
@@ -269,28 +268,40 @@ def run(settings: Settings) -> None:
 
 
 def configure_logging() -> None:
-    """Configure application logs to use the system-local timezone."""
+    """Configure application logs to use the system-local timezone.
+
+    An invalid ``LOG_LEVEL`` raises ``ValueError``, but only after logging
+    has been set up with the default level, so the caller can log it like
+    any other configuration error.
+    """
     # Python logging already uses local time by default. Assigning the
     # converter explicitly documents and enforces the intended behavior.
     logging.Formatter.converter = time_module.localtime
 
+    level = DEFAULT_LOG_LEVEL
+    error: ValueError | None = None
+
+    try:
+        level = env_log_level("LOG_LEVEL")
+    except ValueError as exc:
+        error = exc
+
     logging.basicConfig(
-        level=os.getenv(
-            "LOG_LEVEL",
-            "INFO",
-        ).upper(),
+        level=level,
         format=(
             "%(asctime)s %(levelname)s "
             "%(name)s: %(message)s"
         ),
     )
 
+    if error is not None:
+        raise error
+
 
 def main() -> int:
     """Configure and start the application."""
-    configure_logging()
-
     try:
+        configure_logging()
         settings = Settings.from_environment()
         install_signal_handlers()
         run(settings)

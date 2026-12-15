@@ -643,7 +643,73 @@ class TestRun:
         assert created[0].socket.fileno() == -1
 
 
+class TestConfigureLogging:
+    @pytest.fixture
+    def basic_config(self, monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+        # pytest owns the root logger, so the call is recorded instead.
+        calls: list[dict] = []
+        monkeypatch.setattr(
+            service.logging, "basicConfig", lambda **kwargs: calls.append(kwargs)
+        )
+
+        return calls
+
+    def test_default_level(self, basic_config: list[dict]) -> None:
+        service.configure_logging()
+
+        assert [call["level"] for call in basic_config] == ["INFO"]
+
+    def test_configured_level(
+        self, basic_config: list[dict], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("LOG_LEVEL", "debug")
+
+        service.configure_logging()
+
+        assert [call["level"] for call in basic_config] == ["DEBUG"]
+
+    @pytest.mark.parametrize("raw", ["verbose", "NOTSET", "10"])
+    def test_invalid_level_is_reported_after_logging_is_set_up(
+        self,
+        basic_config: list[dict],
+        monkeypatch: pytest.MonkeyPatch,
+        raw: str,
+    ) -> None:
+        monkeypatch.setenv("LOG_LEVEL", raw)
+
+        with pytest.raises(ValueError, match="LOG_LEVEL must be one of"):
+            service.configure_logging()
+
+        # Logging works with the default level, so the error can be logged.
+        assert [call["level"] for call in basic_config] == ["INFO"]
+
+    def test_every_accepted_level_is_known_to_logging(self) -> None:
+        from sws12500_sensor_collector.config import LOG_LEVELS
+
+        for level in LOG_LEVELS:
+            assert isinstance(logging.getLevelName(level), int)
+
+
 class TestMain:
+    def test_invalid_log_level_returns_2(
+        self,
+        base_env: None,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        monkeypatch.setenv("LOG_LEVEL", "verbose")
+        monkeypatch.setattr(
+            service, "run", lambda _settings: pytest.fail("must not start")
+        )
+
+        with caplog.at_level(logging.ERROR, logger="sws12500-sensors"):
+            assert service.main() == 2
+
+        assert (
+            "LOG_LEVEL must be one of: DEBUG, INFO, WARNING, ERROR, CRITICAL; "
+            "received 'VERBOSE'"
+        ) in caplog.text
+
     def test_missing_configuration_returns_2(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
