@@ -111,16 +111,24 @@ def test_commented_examples_are_valid(monkeypatch: pytest.MonkeyPatch) -> None:
 # --- README configuration table ---------------------------------------------
 
 CONFIGURATION_ROW = re.compile(
-    r"^\| `([A-Z][A-Z0-9_]+)` \| ([^|]+) \| ([^|]+) \| (.+) \|$",
+    r"^\| `([A-Z][A-Z0-9_]+)` \| ([^|]+) \| (.+) \|$",
     re.MULTILINE,
 )
 
 NO_DEFAULT = "–"
+
+# A Default cell is a value, a dash, or a dash with a mark in parentheses
+# saying when the variable is required.
+REQUIRED_MARK = re.compile(r"– \(required(?: (with .+))?\)")
 MINIMAL_ENVIRONMENT = {"STATION_ID": "station", "STATION_KEY": "key"}
 
 
 def configuration_table() -> dict[str, tuple[str, str]]:
-    """Return ``{variable: (required, default)}`` from the README table."""
+    """Return ``{variable: (required, default)}`` from the README table.
+
+    ``required`` is ``"yes"``, ``"no"`` or the condition written in the
+    Default cell, e.g. ``"with `INFLUX_ENABLED=true`"``.
+    """
     # Other README tables have rows of the same shape, so only the
     # Configuration section is read.
     section = re.search(
@@ -130,12 +138,20 @@ def configuration_table() -> dict[str, tuple[str, str]]:
     )
     assert section is not None
 
-    return {
-        name: (required.strip(), default.strip())
-        for name, required, default, _ in CONFIGURATION_ROW.findall(
-            section.group(1)
-        )
-    }
+    table: dict[str, tuple[str, str]] = {}
+
+    for name, cell, _ in CONFIGURATION_ROW.findall(section.group(1)):
+        cell = cell.strip()
+        mark = REQUIRED_MARK.fullmatch(cell)
+
+        if mark is not None:
+            table[name] = (mark.group(1) or "yes", NO_DEFAULT)
+        else:
+            # Anything else in parentheses would be an unknown mark.
+            assert "required" not in cell, (name, cell)
+            table[name] = ("no", cell)
+
+    return table
 
 
 def as_documented(value: object) -> str:
@@ -160,7 +176,7 @@ def test_configuration_table_lists_exactly_the_variables_read() -> None:
     assert set(configuration_table()) == variables_read_by_code()
 
 
-def test_configuration_table_required_column(
+def test_configuration_table_required_marks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     table = configuration_table()
@@ -180,7 +196,7 @@ def test_configuration_table_required_column(
 
     assert always == set(MINIMAL_ENVIRONMENT)
 
-    # The variables marked "no" really are optional.
+    # The variables without a mark really are optional.
     minimal_settings(monkeypatch)
 
     for name in always:
@@ -203,10 +219,6 @@ def test_configuration_table_required_column(
         monkeypatch.setenv(name, "value")
 
     assert Settings.from_environment().influx_enabled is True
-
-    # A required variable never has a default.
-    for name in always | for_influx:
-        assert table[name][1] == NO_DEFAULT, name
 
 
 def test_configuration_table_defaults_match_the_code(
