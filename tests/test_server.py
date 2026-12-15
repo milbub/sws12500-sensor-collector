@@ -34,6 +34,7 @@ from sws12500_sensor_collector.server import (
     StationRequestHandler,
     StationServer,
     create_server,
+    loggable,
     parse_parameters,
     strip_query,
 )
@@ -74,6 +75,12 @@ class TestHelpers:
             "Bad request syntax ('/x?<redacted>')"
         )
         assert strip_query("no query here") == "no query here"
+
+    def test_loggable(self) -> None:
+        assert loggable("/a/b.php?ID=x&PASSWORD=y") == "/a/b.php?<redacted>"
+        assert loggable("/a\x1b[31m\x00b") == "/a?[31m?b"
+        assert loggable("/ok/č") == "/ok/č"
+        assert loggable("x" * 500) == "x" * 200 + "…"
 
     def test_parse_parameters(self) -> None:
         assert parse_parameters("a=1&b=&a=2&c=x%20y&d=%C4%8D") == {
@@ -280,6 +287,29 @@ class TestCredentialsNeverReachTheLog:
         self.check(caplog)
 
 
+class TestLogSafety:
+    def test_control_characters_in_the_path_are_not_logged(
+        self, server: StationServer, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        request = b"GET /evil\x1b[2J\x07path HTTP/1.1\r\nHost: x\r\n\r\n"
+
+        with caplog.at_level(logging.DEBUG, logger="sws12500-sensors"):
+            answer = raw_exchange(server, request)
+
+        assert answer.startswith(b"HTTP/1.1 404 ")
+        assert "\x1b" not in caplog.text
+        assert "\x07" not in caplog.text
+        assert "unknown path /evil?[2J?path from 127.0.0.1" in caplog.text
+
+    def test_long_path_is_truncated_in_the_log(
+        self, server: StationServer, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.DEBUG, logger="sws12500-sensors"):
+            send_to(server, "/" + "a" * 5000)
+
+        assert all(len(record.getMessage()) < 400 for record in caplog.records)
+
+
 class TestCreateServer:
     def test_creates_a_listener(self, make_settings: SettingsFactory) -> None:
         station_server = create_server(make_settings())
@@ -289,6 +319,10 @@ class TestCreateServer:
             assert station_server.server_name == "127.0.0.1"
         finally:
             station_server.server_close()
+
+    def test_port_is_never_shared(self) -> None:
+        assert StationServer.allow_reuse_address is True
+        assert StationServer.allow_reuse_port is False
 
     def test_port_in_use(self, server: StationServer) -> None:
         settings = replace(server.settings, listen_port=server.port)

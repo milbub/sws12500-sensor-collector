@@ -44,6 +44,9 @@ ROUTES: Mapping[str, Protocol] = {
     WSLINK_PATH: Protocol.WSLINK,
 }
 
+# Longest client-supplied text copied into one log record.
+MAX_LOGGED_CHARACTERS = 200
+
 _QUERY_PATTERN = re.compile(r"\?[^\s'\"]*")
 _REPEATED_SLASHES = re.compile(r"/{2,}")
 
@@ -55,6 +58,24 @@ def strip_query(text: str) -> str:
     must never reach the logs.
     """
     return _QUERY_PATTERN.sub("?<redacted>", text)
+
+
+def loggable(text: str) -> str:
+    """Make client-supplied text safe to copy into a log record.
+
+    Query strings are removed, control characters are replaced so a client
+    cannot forge log lines or terminal escapes, and the text is cut to a
+    sane length.
+    """
+    cleaned = "".join(
+        character if character.isprintable() else "?"
+        for character in strip_query(text)
+    )
+
+    if len(cleaned) > MAX_LOGGED_CHARACTERS:
+        return cleaned[:MAX_LOGGED_CHARACTERS] + "…"
+
+    return cleaned
 
 
 def parse_parameters(encoded: str) -> dict[str, str]:
@@ -109,7 +130,10 @@ class StationRequestHandler(BaseHTTPRequestHandler):
             try:
                 first_bytes = self.connection.recv(2, socket.MSG_PEEK)
             except OSError:
-                # Nothing arrived within the request timeout.
+                LOGGER.debug(
+                    "%s connected but sent nothing; closing the connection",
+                    self.client_address[0],
+                )
                 return
 
             # Every TLS connection starts with a handshake record (0x16)
@@ -143,7 +167,7 @@ class StationRequestHandler(BaseHTTPRequestHandler):
         if protocol is None:
             LOGGER.info(
                 "Ignoring request for unknown path %s from %s",
-                path,
+                loggable(path),
                 client,
             )
             self._respond(HTTPStatus.NOT_FOUND, "Not Found")
@@ -255,7 +279,7 @@ class StationRequestHandler(BaseHTTPRequestHandler):
             "%s %s from %s -> %s",
             self.command or "-",
             # A malformed request line leaves the handler without a path.
-            strip_query(getattr(self, "path", "") or "-"),
+            loggable(getattr(self, "path", "") or "-"),
             self.client_address[0],
             getattr(code, "value", code),
         )
@@ -265,7 +289,7 @@ class StationRequestHandler(BaseHTTPRequestHandler):
         LOGGER.debug(
             "HTTP %s: %s",
             self.client_address[0],
-            strip_query(format % args),
+            loggable(format % args),
         )
 
 
@@ -278,6 +302,12 @@ class StationServer(HTTPServer):
     """
 
     timeout = ACCEPT_TIMEOUT_SECONDS
+
+    # Restarting must not fail while old connections linger, but a second
+    # collector must never be able to share the port. Set explicitly
+    # because the defaults differ between Python versions.
+    allow_reuse_address = True
+    allow_reuse_port = False
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
