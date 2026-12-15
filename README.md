@@ -218,6 +218,19 @@ curl "http://192.168.1.50/weatherstation/updateweatherstation.php?ID=my-station-
 The collector answers `OK` and prints an `Outdoor` and an `Indoor` line.
 A wrong ID or key gives `Unauthorized`.
 
+The collector cannot tell such an upload from a real one, so do not send
+it to a collector that already records your station:
+
+- with `INFLUX_ENABLED=true` the made-up values are written to InfluxDB
+  next to the real ones;
+- every sensor that has reported before and is missing from the test
+  upload counts as [unreachable](#reachability-and-recovery-hold) – two
+  such uploads in a row start its recovery hold, and its real readings
+  are then skipped for `INFLUX_RECOVERY_HOLD_SECONDS`.
+
+Test before the station is connected, or start a second collector for the
+test on another port with `INFLUX_DRY_RUN=true` (see [Usage](#usage)).
+
 The same for WSLink, which uses metric values and other parameter names
 (add `-k` and `https://` when TLS is enabled):
 
