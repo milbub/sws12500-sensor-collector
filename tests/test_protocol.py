@@ -106,6 +106,14 @@ class TestParseNumber:
     def test_missing_or_invalid(self, raw: str | None) -> None:
         assert parse_number(raw) is None
 
+    @pytest.mark.parametrize("raw", ["1e308", "-1e308", "1000000.1", "99999999999999999999"])
+    def test_absurd_magnitude_is_rejected(self, raw: str) -> None:
+        assert parse_number(raw) is None
+
+    def test_largest_plausible_values_are_kept(self) -> None:
+        assert parse_number("1000000") == 1_000_000.0
+        assert parse_number("-1000000") == -1_000_000.0
+
 
 class TestParsePws:
     def test_complete_upload_is_converted_to_metric(self) -> None:
@@ -173,6 +181,16 @@ class TestParsePws:
         assert "uv_index" not in values["outdoor"]
         assert "humidity" not in values["outdoor"]
         assert values["outdoor"]["wind_speed"] == 2.1
+
+    def test_absurd_value_cannot_break_the_upload(self) -> None:
+        values = by_sensor(
+            parse_pws(pws_params(humidity="1e308", tempf="1e400", winddir="9e99"))
+        )
+
+        assert "humidity" not in values["outdoor"]
+        assert "temperature" not in values["outdoor"]
+        assert "wind_direction" not in values["outdoor"]
+        assert values["outdoor"]["dew_point"] == 10.06
 
     def test_zero_is_a_value(self) -> None:
         values = by_sensor(
@@ -391,14 +409,22 @@ class TestCredentials:
         )
 
     def test_redact_wslink_credentials(self) -> None:
-        redacted = redact_credentials(wslink_params(), Protocol.WSLINK)
+        redacted = redact_credentials(wslink_params())
 
         assert redacted["wsid"] == "<redacted>"
         assert redacted["wspw"] == "<redacted>"
         assert redacted["t1tem"] == "11.3"
 
+    def test_redaction_covers_the_credentials_of_every_protocol(self) -> None:
+        mixed = {**pws_params(), **wslink_params()}
+
+        redacted = redact_credentials(mixed)
+
+        assert STATION_ID not in str(redacted)
+        assert STATION_KEY not in str(redacted)
+
     def test_redact_credentials(self) -> None:
-        redacted = redact_credentials(pws_params(), Protocol.PWS)
+        redacted = redact_credentials(pws_params())
 
         assert redacted["ID"] == "<redacted>"
         assert redacted["PASSWORD"] == "<redacted>"

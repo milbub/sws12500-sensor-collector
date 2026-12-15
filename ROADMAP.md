@@ -84,7 +84,8 @@ Rules:
 - Temperatures keep two decimals: a 0.1 °F step is about 0.06 °C, so one
   decimal would lose resolution of values sent in tenths of °F.
 - An empty, missing or non-numeric value yields no field; it is never
-  converted to zero.
+  converted to zero. The same goes for a number beyond ±1 000 000, which
+  no quantity of the station can reach.
 - WSLink uploads are already metric and are stored without conversion,
   using the same field names and units.
 

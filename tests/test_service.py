@@ -165,11 +165,33 @@ class TestServeOnce:
             raise OSError("boom")
 
         monkeypatch.setattr(server, "handle_request", broken)
+        monkeypatch.setattr(service, "LISTENER_FAILURE_PAUSE_SECONDS", 0.2)
+        started = time.monotonic()
 
         with caplog.at_level(logging.ERROR, logger="sws12500-sensors"):
             serve_once(server, pipeline)
 
         assert "Handling a request failed" in caplog.text
+        # The pause keeps a persistent failure from becoming a busy loop.
+        assert time.monotonic() - started >= 0.2
+
+    def test_pause_after_a_listener_failure_ends_when_stopping(
+        self,
+        server: StationServer,
+        pipeline: Pipeline,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        def broken() -> None:
+            raise OSError("boom")
+
+        monkeypatch.setattr(server, "handle_request", broken)
+        monkeypatch.setattr(service, "LISTENER_FAILURE_PAUSE_SECONDS", 30)
+        service.STOP_EVENT.set()
+        started = time.monotonic()
+
+        serve_once(server, pipeline)
+
+        assert time.monotonic() - started < 2
 
     def test_debug_log_shows_the_upload_without_credentials(
         self,

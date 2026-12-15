@@ -46,6 +46,11 @@ WSLINK_KEY_PARAMETER = "wspw"
 
 REDACTED = "<redacted>"
 
+# No quantity the station measures comes anywhere near this magnitude; a
+# larger number is a transmission glitch and would overflow an InfluxDB
+# integer field.
+MAX_PLAUSIBLE_MAGNITUDE = 1_000_000.0
+
 
 class Protocol(Enum):
     """Upload protocol spoken by the station."""
@@ -72,6 +77,13 @@ PROTOCOL_SPECS: Mapping[Protocol, ProtocolSpec] = {
         key_parameter=WSLINK_KEY_PARAMETER,
     ),
 }
+
+
+CREDENTIAL_PARAMETERS = frozenset(
+    parameter
+    for spec in PROTOCOL_SPECS.values()
+    for parameter in (spec.id_parameter, spec.key_parameter)
+)
 
 
 def fahrenheit_to_celsius(value: float) -> float:
@@ -119,7 +131,7 @@ def as_sent(value: float) -> float:
 
 
 def parse_number(raw: str | None) -> float | None:
-    """Parse a numeric parameter; empty or invalid values give ``None``."""
+    """Parse a numeric parameter; empty, invalid or absurd values give ``None``."""
     if raw is None:
         return None
 
@@ -133,7 +145,7 @@ def parse_number(raw: str | None) -> float | None:
     except ValueError:
         return None
 
-    if not math.isfinite(number):
+    if not math.isfinite(number) or abs(number) > MAX_PLAUSIBLE_MAGNITUDE:
         return None
 
     return number
@@ -294,16 +306,14 @@ def credentials_match(
     return id_matches and key_matches
 
 
-def redact_credentials(
-    params: Mapping[str, str],
-    protocol: Protocol,
-) -> dict[str, str]:
-    """Return a copy of the parameters that is safe to log."""
-    spec = PROTOCOL_SPECS[protocol]
-    secret = {spec.id_parameter, spec.key_parameter}
+def redact_credentials(params: Mapping[str, str]) -> dict[str, str]:
+    """Return a copy of the parameters that is safe to log.
 
+    The credential parameters of every protocol are hidden, whichever
+    route the upload arrived on, in case a station sends both sets.
+    """
     return {
-        name: REDACTED if name in secret else value
+        name: REDACTED if name in CREDENTIAL_PARAMETERS else value
         for name, value in params.items()
     }
 

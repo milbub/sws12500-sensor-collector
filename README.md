@@ -372,7 +372,8 @@ printed or written, so InfluxDB only ever contains metric values.
 - Temperatures keep two decimals: a 0.1 °F step is about 0.06 °C, so one
   decimal would lose resolution of values sent in tenths of °F.
 - An empty, missing or non-numeric value yields no field; it is never
-  converted to zero.
+  converted to zero. The same goes for a number beyond ±1 000 000, which
+  no quantity of the station can reach.
 - The station reuses the Weather Underground soil parameters for its
   additional sensors: `soiltempf` / `soilmoisture` is channel 1,
   `soiltemp2f` / `soilmoisture2` channel 2, and so on up to channel 7.

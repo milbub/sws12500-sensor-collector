@@ -27,6 +27,10 @@ from .watchdog import StationWatchdog
 LOGGER = logging.getLogger("sws12500-sensors")
 STOP_EVENT = threading.Event()
 
+# Pause after an unexpected listener error, so a persistent failure cannot
+# turn the service loop into a busy loop that floods the log.
+LISTENER_FAILURE_PAUSE_SECONDS = 1.0
+
 
 @dataclass(slots=True)
 class Pipeline:
@@ -166,7 +170,7 @@ def process_upload(upload: Upload, pipeline: Pipeline) -> None:
         "%s upload from %s: %s",
         upload.protocol.value,
         upload.client,
-        redact_credentials(upload.params, upload.protocol),
+        redact_credentials(upload.params),
     )
 
     readings = pipeline.tracker.readings(
@@ -211,6 +215,8 @@ def serve_once(server: StationServer, pipeline: Pipeline) -> None:
         server.handle_request()
     except Exception:
         LOGGER.exception("Handling a request failed. The service continues.")
+        # Do not spin when the listener keeps failing.
+        STOP_EVENT.wait(LISTENER_FAILURE_PAUSE_SECONDS)
 
     for upload in server.take_uploads():
         pipeline.watchdog.record_upload()
