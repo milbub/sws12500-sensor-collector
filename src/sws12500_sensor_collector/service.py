@@ -11,13 +11,13 @@ import os
 import signal
 import threading
 import time as time_module
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
 from .config import Settings
 from .influx import InfluxOutput
-from .protocol import parse_upload, redact_credentials
+from .protocol import Protocol, parse_upload, redact_credentials
 from .reachability import ReachabilityGate, format_duration
 from .sensors import SensorReading, SensorTracker
 from .server import StationServer, Upload, create_server
@@ -43,6 +43,9 @@ class Pipeline:
 
     # Uploads that could not be processed since the last successful one.
     consecutive_failures: int = 0
+
+    # Protocols the station has used since the service started.
+    protocols_seen: set[Protocol] = field(default_factory=set)
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "Pipeline":
@@ -166,6 +169,14 @@ def log_configuration(
 
 def process_upload(upload: Upload, pipeline: Pipeline) -> None:
     """Convert one upload into readings, print them and write them."""
+    if upload.protocol not in pipeline.protocols_seen:
+        pipeline.protocols_seen.add(upload.protocol)
+        LOGGER.info(
+            "Receiving %s uploads from the station at %s",
+            upload.protocol.value,
+            upload.client,
+        )
+
     LOGGER.debug(
         "%s upload from %s: %s",
         upload.protocol.value,

@@ -208,6 +208,35 @@ class TestServeOnce:
         assert STATION_KEY not in caplog.text
 
 
+class TestProtocolAnnouncement:
+    def test_protocol_is_logged_once_per_protocol(
+        self,
+        server: StationServer,
+        pipeline: Pipeline,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        with caplog.at_level(logging.INFO, logger="sws12500-sensors"):
+            upload(server, pipeline)
+            upload(server, pipeline)
+            upload(server, pipeline, wslink_target())
+            upload(server, pipeline, wslink_target())
+
+        assert caplog.text.count("Receiving PWS/WU uploads from the station at 127.0.0.1") == 1
+        assert caplog.text.count("Receiving WSLink uploads from the station at 127.0.0.1") == 1
+
+    def test_rejected_upload_announces_nothing(
+        self,
+        server: StationServer,
+        pipeline: Pipeline,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        with caplog.at_level(logging.INFO, logger="sws12500-sensors"):
+            upload(server, pipeline, pws_target(pws_params(PASSWORD="wrong")))
+
+        assert "Receiving" not in caplog.text
+        assert pipeline.protocols_seen == set()
+
+
 class TestInfluxOutput:
     def test_suffix_is_shown_only_when_output_is_active(
         self,
@@ -496,6 +525,7 @@ class TestPipeline:
         assert pipeline.influx.dry_run is True
         assert pipeline.watchdog.enabled is False
         assert pipeline.consecutive_failures == 0
+        assert pipeline.protocols_seen == set()
 
 
 class TestLogConfiguration:

@@ -96,8 +96,8 @@ a custom weather server. How that is done depends on the firmware:
 | SWS 12500, firmware < 3.0 | built-in web page in AP mode | PWS/WU, plain HTTP | [below](#sws-12500-with-firmware-older-than-30) |
 | SWS 12500, firmware ≥ 3.0; SWS 16600 | WSLink app | WSLink, often HTTPS | [WSLink stations](#wslink-stations) |
 
-The collector accepts both protocols without any setting; the log shows
-which one the station uses.
+The collector accepts both protocols without any setting and logs which
+one the station uses when its first upload arrives.
 
 ### SWS 12500 with firmware older than 3.0
 
@@ -154,7 +154,7 @@ Stations set up with the WSLink app send to `/data/upload.php` and
 identify themselves with the same Station ID and Station key. In the
 custom server settings of the app enter the address of the collector host
 and the two values from `.env`. Unlike firmware 1.0, these stations accept
-a port, e.g. `192.168.1.50:8443`.
+a port, e.g. `192.168.1.50:4443`; set `LISTEN_PORT` to the same number.
 
 Many of them only send over HTTPS. The collector then has to serve HTTPS
 itself; a self-signed certificate is normally enough:
@@ -179,7 +179,7 @@ Then set in `.env`:
 ```ini
 TLS_CERT_FILE=/etc/sws12500-sensor-collector/cert.pem
 TLS_KEY_FILE=/etc/sws12500-sensor-collector/key.pem
-LISTEN_PORT=443
+LISTEN_PORT=4443
 STATION_MODEL=SWS 16600
 ```
 
