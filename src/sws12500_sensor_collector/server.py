@@ -7,6 +7,7 @@ closed, so a slow InfluxDB never keeps the station waiting.
 
 from __future__ import annotations
 
+import io
 import logging
 import re
 import socket
@@ -27,8 +28,9 @@ from .protocol import PWS_PATH, WSLINK_PATH, Protocol, credentials_match
 LOGGER = logging.getLogger("sws12500-sensors")
 
 
-# A connection that stays silent for this long is dropped. The service is
-# single-threaded, so this also bounds how long one client can block it.
+# A request that has not arrived completely within this time is dropped,
+# and so is a TLS handshake that takes longer. The service is
+# single-threaded, so this bounds how long one client can block it.
 REQUEST_TIMEOUT_SECONDS = 10.0
 
 # How long ``handle_request`` waits for a connection before it returns to
@@ -108,6 +110,38 @@ class Upload:
     client: str
 
 
+class DeadlineReader(io.RawIOBase):
+    """Read from a connection until a deadline shared by the whole request.
+
+    A socket timeout only limits each single read, so a client could keep
+    the single-threaded service busy for as long as it likes by sending a
+    few bytes at a time. Every read here gets only the time that is left
+    until the deadline; after it, reading raises ``TimeoutError``.
+    """
+
+    def __init__(self, connection: socket.socket, deadline: float) -> None:
+        super().__init__()
+        self._connection = connection
+
+        # A ``time.monotonic()`` value.
+        self._deadline = deadline
+
+    def readable(self) -> bool:
+        """Return that the stream supports reading."""
+        return True
+
+    def readinto(self, buffer: bytearray | memoryview) -> int:
+        """Read into ``buffer``; raise ``TimeoutError`` at the deadline."""
+        remaining = self._deadline - time_module.monotonic()
+
+        if remaining <= 0:
+            raise TimeoutError("the request arrived too slowly")
+
+        self._connection.settimeout(remaining)
+
+        return self._connection.recv_into(buffer)
+
+
 class StationRequestHandler(BaseHTTPRequestHandler):
     """Answer one station request and queue its upload."""
 
@@ -121,8 +155,20 @@ class StationRequestHandler(BaseHTTPRequestHandler):
     # exactly one request.
     protocol_version = "HTTP/1.1"
 
-    # Applies to every single read from the connection.
+    # Time allowed for the whole request, from the accepted connection to
+    # the last byte of the body.
     timeout = REQUEST_TIMEOUT_SECONDS
+
+    def setup(self) -> None:
+        """Prepare the connection and start the deadline of the request."""
+        super().setup()
+
+        deadline = time_module.monotonic() + self.timeout
+
+        self.rfile.close()
+        self.rfile = io.BufferedReader(
+            DeadlineReader(self.connection, deadline)
+        )
 
     def handle(self) -> None:
         """Serve the connection unless the client speaks the wrong protocol.
@@ -240,32 +286,25 @@ class StationRequestHandler(BaseHTTPRequestHandler):
             )
             return None
 
-        # The socket timeout only limits each read. The deadline also stops
-        # a client that keeps the connection busy by sending a few bytes at
-        # a time.
-        deadline = time_module.monotonic() + self.timeout
-        chunks: list[bytes] = []
-        remaining = length
+        # Reading stops with ``TimeoutError`` at the deadline of the
+        # request (see ``DeadlineReader``); http.server then drops the
+        # connection.
+        body = self.rfile.read(length)
 
-        while remaining > 0:
-            if time_module.monotonic() > deadline:
-                raise TimeoutError("the request body arrived too slowly")
+        if len(body) < length:
+            # The client closed the connection before sending it all.
+            self.close_connection = True
+            return None
 
-            chunk = self.rfile.read1(remaining)
-
-            if not chunk:
-                # The client closed the connection before sending it all.
-                self.close_connection = True
-                return None
-
-            chunks.append(chunk)
-            remaining -= len(chunk)
-
-        return b"".join(chunks).decode("utf-8", errors="replace")
+        return body.decode("utf-8", errors="replace")
 
     def _respond(self, status: HTTPStatus, text: str) -> None:
         """Send a short plain-text response and close the connection."""
         body = text.encode("utf-8")
+
+        # Reading may have left only the rest of the request deadline as
+        # the socket timeout.
+        self.connection.settimeout(self.timeout)
 
         self.send_response(status)
         self.send_header("Content-Type", "text/plain; charset=utf-8")

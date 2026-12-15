@@ -31,6 +31,7 @@ from sws12500_sensor_collector import server as server_module
 from sws12500_sensor_collector.protocol import PWS_PATH, WSLINK_PATH, Protocol
 from sws12500_sensor_collector.server import (
     MAX_BODY_BYTES,
+    DeadlineReader,
     StationRequestHandler,
     StationServer,
     create_server,
@@ -96,6 +97,53 @@ class TestHelpers:
             "d": "č",
         }
         assert parse_parameters("") == {}
+
+
+class TestDeadlineReader:
+    def test_reads_what_the_client_sent(self) -> None:
+        ours, theirs = socket.socketpair()
+
+        with ours, theirs:
+            theirs.sendall(b"hello")
+            reader = DeadlineReader(ours, deadline=time.monotonic() + 5)
+            buffer = bytearray(16)
+
+            assert reader.readinto(buffer) == 5
+            assert bytes(buffer[:5]) == b"hello"
+
+    def test_end_of_stream(self) -> None:
+        ours, theirs = socket.socketpair()
+
+        with ours:
+            theirs.close()
+            reader = DeadlineReader(ours, deadline=time.monotonic() + 5)
+
+            assert reader.readinto(bytearray(16)) == 0
+
+    def test_nothing_is_read_after_the_deadline(self) -> None:
+        ours, theirs = socket.socketpair()
+
+        with ours, theirs:
+            theirs.sendall(b"too late")
+            reader = DeadlineReader(ours, deadline=time.monotonic() - 1)
+
+            with pytest.raises(TimeoutError, match="too slowly"):
+                reader.readinto(bytearray(16))
+
+    def test_a_read_waits_only_until_the_deadline(self) -> None:
+        ours, theirs = socket.socketpair()
+
+        with ours, theirs:
+            # Far longer than the deadline; it must not be what limits the
+            # read.
+            ours.settimeout(30)
+            reader = DeadlineReader(ours, deadline=time.monotonic() + 0.05)
+            started = time.monotonic()
+
+            with pytest.raises(TimeoutError):
+                reader.readinto(bytearray(16))
+
+            assert time.monotonic() - started < 3
 
 
 class TestUploads:
@@ -233,6 +281,57 @@ class TestRejections:
 
         status, _, _ = send_to(server, pws_target())
         assert status == 200
+
+    def test_trickling_headers_are_dropped_at_the_deadline(
+        self, server: StationServer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Each read succeeds well within the timeout, but the request as a
+        # whole takes too long.
+        monkeypatch.setattr(StationRequestHandler, "timeout", 0.3)
+        thread = threading.Thread(target=server.handle_request, daemon=True)
+        thread.start()
+        started = time.monotonic()
+
+        with socket.create_connection(("127.0.0.1", server.port), timeout=5) as sock:
+            sock.sendall(f"GET {pws_target()} HTTP/1.1\r\nX-Slow: ".encode())
+
+            try:
+                # Without the deadline the listener would keep reading for
+                # the whole five seconds.
+                for _ in range(100):
+                    sock.sendall(b"a")
+                    time.sleep(0.05)
+
+                    if not thread.is_alive():
+                        break
+            except OSError:
+                pass  # the listener has already closed the connection
+
+        thread.join(timeout=5)
+
+        assert not thread.is_alive()
+        assert time.monotonic() - started < 2
+        assert server.take_uploads() == []
+
+        status, _, _ = send_to(server, pws_target())
+        assert status == 200
+
+    def test_response_is_not_written_under_the_rest_of_the_deadline(
+        self, server: StationServer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        timeouts: list[float | None] = []
+        respond = StationRequestHandler._respond
+
+        def spy(handler: StationRequestHandler, *args: object) -> None:
+            respond(handler, *args)
+            timeouts.append(handler.connection.gettimeout())
+
+        monkeypatch.setattr(StationRequestHandler, "_respond", spy)
+
+        status, _, _ = send_to(server, pws_target())
+
+        assert status == 200
+        assert timeouts == [StationRequestHandler.timeout]
 
     def test_handle_request_returns_when_nobody_connects(
         self, server: StationServer, monkeypatch: pytest.MonkeyPatch
