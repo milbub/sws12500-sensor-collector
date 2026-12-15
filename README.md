@@ -503,8 +503,9 @@ Override any of these with options:
 sudo deploy/install_service.sh --user sensors --project-dir /opt/sws12500-sensor-collector
 ```
 
-Paths must not contain whitespace, `%`, `"` or `\` (they would need escaping
-in the systemd unit).
+Relative paths are taken from the current directory. Paths must not
+contain whitespace, `%`, `"` or `\` (they would need escaping in the
+systemd unit).
 
 If the host runs a firewall, allow the station to reach the collector, for
 example with ufw:

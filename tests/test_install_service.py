@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -25,6 +26,41 @@ def run_script(*args: str) -> subprocess.CompletedProcess[str]:
         text=True,
         timeout=30,
         check=False,
+    )
+
+
+def function_source(name: str) -> str:
+    """Return the definition of one top-level function of the installer."""
+    match = re.search(
+        rf"^{re.escape(name)}\(\) \{{\n.*?^\}}\n",
+        SCRIPT.read_text(encoding="utf-8"),
+        re.MULTILINE | re.DOTALL,
+    )
+    assert match is not None, name
+
+    return match.group(0)
+
+
+def call_function(
+    name: str, *args: str, cwd: Path
+) -> subprocess.CompletedProcess[str]:
+    """Run one function of the installer on its own; this needs no root."""
+    return subprocess.run(
+        [
+            "bash",
+            "-c",
+            # Define only that function, then call it with the arguments.
+            'eval "$1"; shift; "$@"',
+            "bash",
+            function_source(name),
+            name,
+            *args,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+        cwd=cwd,
     )
 
 
@@ -81,6 +117,42 @@ def test_requires_root() -> None:
 
     assert result.returncode == 1
     assert "Run this installer as root" in result.stderr
+
+
+class TestAbsolutePath:
+    def test_absolute_path_is_kept(self, tmp_path: Path) -> None:
+        result = call_function("absolute_path", "/etc/collector/.env", cwd=tmp_path)
+
+        assert (result.returncode, result.stderr) == (0, "")
+        assert result.stdout == "/etc/collector/.env\n"
+
+    @pytest.mark.parametrize("given", [".env.production", "./.env.production"])
+    def test_relative_path_starts_at_the_current_directory(
+        self, tmp_path: Path, given: str
+    ) -> None:
+        cwd = tmp_path.resolve()
+
+        result = call_function("absolute_path", given, cwd=cwd)
+
+        assert (result.returncode, result.stderr) == (0, "")
+        assert result.stdout == f"{cwd}/.env.production\n"
+
+    def test_symbolic_link_is_not_resolved(self, tmp_path: Path) -> None:
+        # The interpreter of a virtual environment is a link; resolving it
+        # would start the system Python without the installed package.
+        cwd = tmp_path.resolve()
+        (cwd / "real-python").touch()
+        (cwd / "python").symlink_to("real-python")
+
+        result = call_function("absolute_path", "python", cwd=cwd)
+
+        assert result.stdout == f"{cwd}/python\n"
+
+    def test_unit_paths_are_made_absolute(self) -> None:
+        content = SCRIPT.read_text(encoding="utf-8")
+
+        assert 'PYTHON_BIN="$(absolute_path "${PYTHON_BIN:-' in content
+        assert 'ENV_FILE="$(absolute_path "${ENV_FILE:-' in content
 
 
 def test_contains_no_hardcoded_user_paths() -> None:

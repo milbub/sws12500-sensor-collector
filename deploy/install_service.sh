@@ -65,6 +65,8 @@ Options:
   -n, --service-name NAME  systemd unit name (default: ${SERVICE_NAME})
       --uninstall          Stop, disable and remove the service
   -h, --help               Show this help
+
+Relative paths are taken from the current directory.
 EOF
 }
 
@@ -142,13 +144,26 @@ validate_unit_path() {
     fi
 }
 
+# systemd accepts only absolute paths in a unit file: it ignores a relative
+# EnvironmentFile= and rejects a relative ExecStart=. Symbolic links are
+# kept on purpose, because the interpreter of a virtual environment is one.
+absolute_path() {
+    local value="$1"
+
+    if [[ "${value}" == /* ]]; then
+        printf '%s\n' "${value}"
+    else
+        printf '%s/%s\n' "${PWD}" "${value#./}"
+    fi
+}
+
 resolve_configuration() {
     [[ -d "${PROJECT_DIR}" ]] \
         || die "Project directory does not exist: ${PROJECT_DIR}"
 
     PROJECT_DIR="$(cd -- "${PROJECT_DIR}" && pwd -P)"
-    PYTHON_BIN="${PYTHON_BIN:-${PROJECT_DIR}/.venv/bin/python}"
-    ENV_FILE="${ENV_FILE:-${PROJECT_DIR}/.env}"
+    PYTHON_BIN="$(absolute_path "${PYTHON_BIN:-${PROJECT_DIR}/.venv/bin/python}")"
+    ENV_FILE="$(absolute_path "${ENV_FILE:-${PROJECT_DIR}/.env}")"
 
     if [[ -z "${SERVICE_USER}" ]]; then
         if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
