@@ -68,13 +68,19 @@ def raw_exchange(station_server: StationServer, payload: bytes) -> bytes:
 
 class TestHelpers:
     def test_strip_query(self) -> None:
-        assert strip_query("GET /a/b.php?ID=x&PASSWORD=y HTTP/1.1") == (
-            "GET /a/b.php?<redacted> HTTP/1.1"
-        )
-        assert strip_query("Bad request syntax ('/x?PASSWORD=y')") == (
-            "Bad request syntax ('/x?<redacted>')"
-        )
+        assert strip_query("/a/b.php?ID=x&PASSWORD=y") == "/a/b.php?<redacted>"
         assert strip_query("no query here") == "no query here"
+
+    def test_strip_query_keeps_nothing_after_the_question_mark(self) -> None:
+        # A key that is not URL-encoded may contain spaces and quotes, so
+        # the end of the query string cannot be recognized.
+        assert strip_query("GET /a/b.php?ID=x&PASSWORD=y HTTP/1.1") == (
+            "GET /a/b.php?<redacted>"
+        )
+        assert strip_query("Bad request syntax ('/x?PASSWORD=a'b c')") == (
+            "Bad request syntax ('/x?<redacted>"
+        )
+        assert strip_query("/x?PASSWORD=a\nb?c") == "/x?<redacted>"
 
     def test_loggable(self) -> None:
         assert loggable("/a/b.php?ID=x&PASSWORD=y") == "/a/b.php?<redacted>"
@@ -285,6 +291,49 @@ class TestCredentialsNeverReachTheLog:
 
         assert b"Error code: 400" in answer
         self.check(caplog)
+
+    def test_key_with_a_quote_sent_without_url_encoding(
+        self, make_settings: SettingsFactory, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        station_server = StationServer(make_settings(STATION_KEY="alpha'bravo"))
+        request = (
+            f"GET {PWS_PATH}?ID={STATION_ID}&PASSWORD=alpha'bravo&tempf=52.3 "
+            "HTTP/1.1\r\nHost: x\r\n\r\n"
+        ).encode()
+
+        try:
+            with caplog.at_level(logging.DEBUG, logger="sws12500-sensors"):
+                answer = raw_exchange(station_server, request)
+
+            uploads = station_server.take_uploads()
+        finally:
+            station_server.server_close()
+
+        assert answer.startswith(b"HTTP/1.1 200 ")
+        assert len(uploads) == 1
+        assert f"GET {PWS_PATH}?<redacted> from 127.0.0.1 -> 200" in caplog.text
+        assert "alpha" not in caplog.text
+        assert "bravo" not in caplog.text
+
+    def test_key_with_a_space_sent_without_url_encoding(
+        self, server: StationServer, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # The space splits the request line into too many words, so
+        # http.server rejects it and reports the whole line.
+        request = (
+            f"GET {PWS_PATH}?ID={STATION_ID}&PASSWORD=alpha'bravo charlie "
+            "HTTP/1.1\r\nHost: x\r\n\r\n"
+        ).encode()
+
+        with caplog.at_level(logging.DEBUG, logger="sws12500-sensors"):
+            answer = raw_exchange(server, request)
+
+        assert b"400" in answer
+        assert "Bad request syntax" in caplog.text
+        self.check(caplog)
+        assert "alpha" not in caplog.text
+        assert "bravo" not in caplog.text
+        assert "charlie" not in caplog.text
 
 
 class TestLogSafety:

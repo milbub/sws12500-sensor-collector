@@ -47,17 +47,22 @@ ROUTES: Mapping[str, Protocol] = {
 # Longest client-supplied text copied into one log record.
 MAX_LOGGED_CHARACTERS = 200
 
-_QUERY_PATTERN = re.compile(r"\?[^\s'\"]*")
+# Everything after the first question mark. The query string cannot be
+# told apart from what follows it: a key sent without URL encoding may
+# contain spaces and quotes.
+_QUERY_PATTERN = re.compile(r"\?.*", re.DOTALL)
 _REPEATED_SLASHES = re.compile(r"/{2,}")
 
 
 def strip_query(text: str) -> str:
-    """Remove query strings from a log message.
+    """Remove a query string and everything after it from a log message.
 
     The query string of an upload contains the station ID and key, which
-    must never reach the logs.
+    must never reach the logs. Nothing behind the first question mark is
+    kept, because a station that does not URL-encode its key may send
+    spaces or quotes in the middle of the query string.
     """
-    return _QUERY_PATTERN.sub("?<redacted>", text)
+    return _QUERY_PATTERN.sub("?<redacted>", text, count=1)
 
 
 def loggable(text: str) -> str:
