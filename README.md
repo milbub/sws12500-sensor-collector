@@ -478,8 +478,9 @@ sudo deploy/install_service.sh
 ```
 
 The installer checks that the package imports as the service user and
-warns if it is not an editable install of the project directory. By
-default the service:
+warns if it is not an editable install of the project directory. The new
+unit is verified before it is installed; when verification fails, the
+installed unit stays as it was. By default the service:
 
 - uses the repository containing `deploy/` as the project directory,
 - runs as the user who invoked `sudo` (or the owner of the project

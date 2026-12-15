@@ -41,6 +41,21 @@ def function_source(name: str) -> str:
     return match.group(0)
 
 
+def run_with_functions(
+    names: list[str], snippet: str
+) -> subprocess.CompletedProcess[str]:
+    """Run a bash snippet that can call the given installer functions."""
+    definitions = "\n".join(function_source(name) for name in names)
+
+    return subprocess.run(
+        ["bash", "-c", 'eval "$1"; eval "$2"', "bash", definitions, snippet],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+
 def call_function(
     name: str, *args: str, cwd: Path
 ) -> subprocess.CompletedProcess[str]:
@@ -153,6 +168,65 @@ class TestAbsolutePath:
 
         assert 'PYTHON_BIN="$(absolute_path "${PYTHON_BIN:-' in content
         assert 'ENV_FILE="$(absolute_path "${ENV_FILE:-' in content
+
+
+class TestStagedUnit:
+    SNIPPET = """
+set -Eeuo pipefail
+PACKAGE=sws12500_sensor_collector
+SERVICE_NAME=demo-collector
+SERVICE_USER=sensors
+SERVICE_GROUP=sensors
+PROJECT_DIR=/opt/demo
+PYTHON_BIN=/opt/demo/.venv/bin/python
+ENV_FILE=/opt/demo/.env
+SERVICE_FILE=/nonexistent/systemd/demo-collector.service
+STAGING_DIR=
+STAGED_SERVICE_FILE=
+create_service_file
+printf '%s\\n' "${STAGED_SERVICE_FILE}"
+cat "${STAGED_SERVICE_FILE}"
+"""
+
+    def test_unit_is_staged_under_its_final_name_and_cleaned_up(self) -> None:
+        result = run_with_functions(
+            ["remove_staging_dir", "create_service_file"], self.SNIPPET
+        )
+
+        assert (result.returncode, result.stderr) == (0, "")
+
+        staged_file, _, unit = result.stdout.partition("\n")
+
+        # systemd-analyze verifies a unit only under its real name.
+        assert Path(staged_file).name == "demo-collector.service"
+        assert "User=sensors\nGroup=sensors\n" in unit
+        assert "EnvironmentFile=/opt/demo/.env\n" in unit
+        assert (
+            "ExecStart=/opt/demo/.venv/bin/python -m sws12500_sensor_collector\n"
+            in unit
+        )
+
+        # The staging directory is removed when the installer exits.
+        assert not Path(staged_file).parent.exists()
+
+    def test_unit_is_verified_before_it_replaces_the_installed_one(self) -> None:
+        steps = [line.strip() for line in function_source("main").splitlines()]
+
+        assert (
+            steps.index("create_service_file")
+            < steps.index("verify_service_file")
+            < steps.index("install_service_file")
+            < steps.index("enable_service")
+        )
+        assert 'systemd-analyze verify "${STAGED_SERVICE_FILE}"' in function_source(
+            "verify_service_file"
+        )
+        assert "SERVICE_FILE}" not in function_source("create_service_file").replace(
+            "STAGED_SERVICE_FILE}", ""
+        )
+        assert '"${STAGED_SERVICE_FILE}" \\\n        "${SERVICE_FILE}"' in (
+            function_source("install_service_file")
+        )
 
 
 def test_contains_no_hardcoded_user_paths() -> None:

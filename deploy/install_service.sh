@@ -32,8 +32,12 @@ PYTHON_BIN=""
 ENV_FILE=""
 UNINSTALL=false
 
-# Derived in resolve_configuration().
+# Derived in validate_service_name().
 SERVICE_FILE=""
+
+# Set in create_service_file().
+STAGING_DIR=""
+STAGED_SERVICE_FILE=""
 
 log() {
     printf '[INFO] %s\n' "$*"
@@ -295,13 +299,22 @@ validate_python_application() {
     fi
 }
 
+remove_staging_dir() {
+    if [[ -n "${STAGING_DIR}" ]]; then
+        rm -rf -- "${STAGING_DIR}"
+    fi
+}
+
+# The unit is first written to a staging directory and verified there, so an
+# invalid unit never replaces the installed one. It already carries its
+# final file name, which systemd-analyze requires.
 create_service_file() {
-    local temporary_file
-    temporary_file="$(mktemp)"
+    STAGING_DIR="$(mktemp -d)"
+    trap remove_staging_dir EXIT
 
-    trap 'rm -f "${temporary_file:-}"' EXIT
+    STAGED_SERVICE_FILE="${STAGING_DIR}/${SERVICE_NAME}.service"
 
-    cat >"${temporary_file}" <<EOF
+    cat >"${STAGED_SERVICE_FILE}" <<EOF
 [Unit]
 Description=Sencor SWS 12500 weather station collector
 Documentation=https://github.com/milbub/sws12500-sensor-collector
@@ -360,29 +373,28 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 WantedBy=multi-user.target
 EOF
 
-    chmod 0644 "${temporary_file}"
-
-    log "Installing systemd unit: ${SERVICE_FILE}"
-    install \
-        --owner=root \
-        --group=root \
-        --mode=0644 \
-        "${temporary_file}" \
-        "${SERVICE_FILE}"
-
-    rm -f "${temporary_file}"
-    trap - EXIT
+    chmod 0644 "${STAGED_SERVICE_FILE}"
 }
 
 verify_service_file() {
     log "Verifying systemd unit"
 
     if command -v systemd-analyze >/dev/null 2>&1; then
-        systemd-analyze verify "${SERVICE_FILE}" \
-            || die "The generated systemd unit is invalid"
+        systemd-analyze verify "${STAGED_SERVICE_FILE}" \
+            || die "The generated systemd unit is invalid; ${SERVICE_FILE} was not changed"
     else
         warn "systemd-analyze is unavailable; skipping unit validation"
     fi
+}
+
+install_service_file() {
+    log "Installing systemd unit: ${SERVICE_FILE}"
+    install \
+        --owner=root \
+        --group=root \
+        --mode=0644 \
+        "${STAGED_SERVICE_FILE}" \
+        "${SERVICE_FILE}"
 }
 
 enable_service() {
@@ -472,6 +484,7 @@ main() {
     validate_python_application
     create_service_file
     verify_service_file
+    install_service_file
     enable_service
     show_result
 }
