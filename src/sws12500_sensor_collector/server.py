@@ -12,6 +12,7 @@ import re
 import socket
 import socketserver
 import ssl
+import time as time_module
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from http import HTTPStatus
@@ -88,6 +89,13 @@ class StationRequestHandler(BaseHTTPRequestHandler):
 
     server_version = "sws12500-sensor-collector"
     sys_version = ""
+
+    # Answer like the servers the station firmware was built for. Every
+    # response carries "Connection: close", so a connection still serves
+    # exactly one request.
+    protocol_version = "HTTP/1.1"
+
+    # Applies to every single read from the connection.
     timeout = REQUEST_TIMEOUT_SECONDS
 
     def handle(self) -> None:
@@ -203,7 +211,28 @@ class StationRequestHandler(BaseHTTPRequestHandler):
             )
             return None
 
-        return self.rfile.read(length).decode("utf-8", errors="replace")
+        # The socket timeout only limits each read. The deadline also stops
+        # a client that keeps the connection busy by sending a few bytes at
+        # a time.
+        deadline = time_module.monotonic() + self.timeout
+        chunks: list[bytes] = []
+        remaining = length
+
+        while remaining > 0:
+            if time_module.monotonic() > deadline:
+                raise TimeoutError("the request body arrived too slowly")
+
+            chunk = self.rfile.read1(remaining)
+
+            if not chunk:
+                # The client closed the connection before sending it all.
+                self.close_connection = True
+                return None
+
+            chunks.append(chunk)
+            remaining -= len(chunk)
+
+        return b"".join(chunks).decode("utf-8", errors="replace")
 
     def _respond(self, status: HTTPStatus, text: str) -> None:
         """Send a short plain-text response and close the connection."""

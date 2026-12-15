@@ -418,7 +418,7 @@ class TestWslinkUploads:
 
         answer = raw_exchange(server, request)
 
-        assert answer.startswith(b"HTTP/1.0 411 ")
+        assert answer.startswith(b"HTTP/1.1 411 ")
         assert server.take_uploads() == []
 
     def test_post_with_invalid_content_length(self, server: StationServer) -> None:
@@ -427,7 +427,7 @@ class TestWslinkUploads:
             "Content-Length: -5\r\n\r\n"
         ).encode()
 
-        assert raw_exchange(server, request).startswith(b"HTTP/1.0 411 ")
+        assert raw_exchange(server, request).startswith(b"HTTP/1.1 411 ")
 
     def test_oversized_body_is_rejected_without_reading_it(
         self, server: StationServer, caplog: pytest.LogCaptureFixture
@@ -440,7 +440,7 @@ class TestWslinkUploads:
         with caplog.at_level(logging.WARNING, logger="sws12500-sensors"):
             answer = raw_exchange(server, request)
 
-        assert answer.startswith(b"HTTP/1.0 413 ")
+        assert answer.startswith(b"HTTP/1.1 413 ")
         assert server.take_uploads() == []
         assert "byte body" in caplog.text
 
@@ -469,6 +469,55 @@ class TestWslinkUploads:
 
         assert time.monotonic() - started < 3
         assert server.take_uploads() == []
+
+    def test_trickling_body_is_dropped_at_the_deadline(
+        self, server: StationServer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Each read succeeds well within the socket timeout, but the body
+        # as a whole takes too long.
+        monkeypatch.setattr(StationRequestHandler, "timeout", 0.3)
+        thread = threading.Thread(target=server.handle_request, daemon=True)
+        thread.start()
+        started = time.monotonic()
+
+        with socket.create_connection(("127.0.0.1", server.port), timeout=5) as sock:
+            sock.sendall(
+                f"POST {WSLINK_PATH} HTTP/1.1\r\nHost: x\r\n"
+                "Content-Length: 1000\r\n\r\n".encode()
+            )
+
+            try:
+                # Without the deadline the listener would keep reading for
+                # the whole five seconds.
+                for _ in range(100):
+                    sock.sendall(b"a")
+                    time.sleep(0.05)
+
+                    if not thread.is_alive():
+                        break
+            except OSError:
+                pass  # the listener has already closed the connection
+
+        thread.join(timeout=5)
+
+        assert not thread.is_alive()
+        assert time.monotonic() - started < 2
+        assert server.take_uploads() == []
+
+    def test_keep_alive_request_still_closes_the_connection(
+        self, server: StationServer
+    ) -> None:
+        request = (
+            f"GET {wslink_target()} HTTP/1.1\r\nHost: x\r\n"
+            "Connection: keep-alive\r\n\r\n"
+        ).encode()
+
+        # raw_exchange reads until the listener closes the connection.
+        answer = raw_exchange(server, request)
+
+        assert answer.startswith(b"HTTP/1.1 200 OK\r\n")
+        assert b"Connection: close\r\n" in answer
+        assert answer.endswith(b"\r\n\r\nOK")
 
     def test_body_credentials_never_reach_the_log(
         self, server: StationServer, caplog: pytest.LogCaptureFixture
