@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from sws12500_sensor_collector.config import Settings
+from sws12500_sensor_collector.sensors import DEFAULT_SENSOR_NAMES
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 SOURCE_DIR = PROJECT_DIR / "src" / "sws12500_sensor_collector"
@@ -99,3 +100,148 @@ def test_commented_examples_are_valid(monkeypatch: pytest.MonkeyPatch) -> None:
             monkeypatch.setenv(match.group(1), match.group(2))
 
     Settings.from_environment()
+
+
+# --- README configuration table ---------------------------------------------
+
+CONFIGURATION_ROW = re.compile(
+    r"^\| `([A-Z][A-Z0-9_]+)` \| ([^|]+) \| ([^|]+) \| (.+) \|$",
+    re.MULTILINE,
+)
+
+NO_DEFAULT = "–"
+MINIMAL_ENVIRONMENT = {"STATION_ID": "station", "STATION_KEY": "key"}
+
+
+def configuration_table() -> dict[str, tuple[str, str]]:
+    """Return ``{variable: (required, default)}`` from the README table."""
+    # Other README tables have rows of the same shape, so only the
+    # Configuration section is read.
+    section = re.search(
+        r"^## Configuration\n(.*?)^## ",
+        README.read_text(encoding="utf-8"),
+        re.MULTILINE | re.DOTALL,
+    )
+    assert section is not None
+
+    return {
+        name: (required.strip(), default.strip())
+        for name, required, default, _ in CONFIGURATION_ROW.findall(
+            section.group(1)
+        )
+    }
+
+
+def as_documented(value: object) -> str:
+    """Format a setting the way the README writes its default."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+
+    return str(value)
+
+
+def minimal_settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
+    for name, value in MINIMAL_ENVIRONMENT.items():
+        monkeypatch.setenv(name, value)
+
+    return Settings.from_environment()
+
+
+def test_configuration_table_lists_exactly_the_variables_read() -> None:
+    assert set(configuration_table()) == variables_read_by_code()
+
+
+def test_configuration_table_required_column(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    table = configuration_table()
+
+    assert {required for required, _ in table.values()} == {
+        "yes",
+        "no",
+        "with `INFLUX_ENABLED=true`",
+    }
+
+    always = {name for name, (required, _) in table.items() if required == "yes"}
+    for_influx = {
+        name
+        for name, (required, _) in table.items()
+        if required.startswith("with")
+    }
+
+    assert always == set(MINIMAL_ENVIRONMENT)
+
+    # The variables marked "no" really are optional.
+    minimal_settings(monkeypatch)
+
+    for name in always:
+        monkeypatch.delenv(name)
+
+        with pytest.raises(ValueError, match=name):
+            Settings.from_environment()
+
+        monkeypatch.setenv(name, MINIMAL_ENVIRONMENT[name])
+
+    monkeypatch.setenv("INFLUX_ENABLED", "true")
+
+    with pytest.raises(ValueError) as error:
+        Settings.from_environment()
+
+    # Exactly the conditionally required ones are reported as missing.
+    assert set(re.findall(r"INFLUX_[A-Z_]+", str(error.value))) == for_influx
+
+    for name in for_influx:
+        monkeypatch.setenv(name, "value")
+
+    assert Settings.from_environment().influx_enabled is True
+
+    # A required variable never has a default.
+    for name in always | for_influx:
+        assert table[name][1] == NO_DEFAULT, name
+
+
+def test_configuration_table_defaults_match_the_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = minimal_settings(monkeypatch)
+    table = configuration_table()
+    checked = 0
+
+    for name, (required, default) in table.items():
+        if required != "no":
+            continue
+
+        if name == "LOG_LEVEL":
+            source = (SOURCE_DIR / "service.py").read_text(encoding="utf-8")
+            documented = re.fullmatch(r"`(\w+)`", default)
+            assert documented is not None
+            assert re.search(
+                rf'"LOG_LEVEL",\s*"{documented.group(1)}"', source
+            ), default
+        elif name == "SENSOR_NAMES":
+            # No names are configured; the documented default is the
+            # built-in name of every sensor.
+            assert settings.sensor_names == {}
+            documented_names = re.findall(r"`([^`]+)`", default)
+            assert "…" in default
+            assert set(documented_names) <= set(DEFAULT_SENSOR_NAMES.values())
+            assert {"Outdoor", "Indoor", "Channel 1", "Channel 7"} == set(
+                documented_names
+            )
+        else:
+            value = getattr(settings, name.lower())
+
+            if default == NO_DEFAULT:
+                # No default: the setting is empty.
+                assert not value, name
+            else:
+                literal = re.fullmatch(r"`([^`]+)`", default)
+                assert literal is not None, (name, default)
+                assert as_documented(value) == literal.group(1), name
+
+        checked += 1
+
+    assert checked == len(table) - 4

@@ -79,7 +79,8 @@ options. Keep it generic – no personal usernames, hosts or paths.
   **system local time**. Do not mix them.
 - Configuration only via environment variables; document every new
   variable in the README configuration table and in `.env.example`
-  (`tests/test_env_example.py` enforces this).
+  (`tests/test_env_example.py` enforces this, and checks the Required
+  and Default columns of the table against the code).
 - Keep one concern per module; add a matching `tests/test_<module>.py`.
 
 ## Dependencies

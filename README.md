@@ -232,37 +232,42 @@ service they live in `.env` in the project directory, using plain
 `NAME=value` lines (no `export`, no `source`). [`.env.example`](.env.example)
 lists every variable with its default.
 
-| Variable | Default | Description |
-| --- | --- | --- |
-| `STATION_ID` | – (required) | Station ID the station must send |
-| `STATION_KEY` | – (required) | Station key the station must send |
-| `STATION_MODEL` | `SWS 12500` | Value of the `model` tag |
-| `STATION_LOCALITY` | – | Value of the `locality` tag on every point, e.g. `Home`; see [Several stations](#several-stations) |
-| `LISTEN_HOST` | `0.0.0.0` | Address to listen on (`::` for IPv6) |
-| `LISTEN_PORT` | `80` | Port to listen on, 1–65535; see [Why port 80](#why-port-80) |
-| `TLS_CERT_FILE` | – | PEM certificate; enables HTTPS (see [WSLink stations](#wslink-stations)) |
-| `TLS_KEY_FILE` | – | PEM private key; may be omitted when the key is in `TLS_CERT_FILE` |
-| `STATION_TIMEOUT_SECONDS` | `300` | Warn when the station is silent for this long; `0` disables the watchdog |
-| `SENSOR_NAMES` | – | `name` tags as `sensor_id=value` pairs, e.g. `outdoor=Garden,ch1=Cellar` |
-| `LOG_LEVEL` | `INFO` | Python log level (`DEBUG` shows every upload as received) |
-| `INFLUX_ENABLED` | `false` | Write points to InfluxDB |
-| `INFLUX_DRY_RUN` | `false` | Print line protocol, never connect; overrides `INFLUX_ENABLED` |
-| `INFLUX_URL` | `http://localhost:8086` | InfluxDB URL |
-| `INFLUX_TOKEN` | – | Required when writing is enabled |
-| `INFLUX_ORG` | – | Required when writing is enabled |
-| `INFLUX_BUCKET` | `sensors` | Target bucket |
-| `INFLUX_MEASUREMENT` | `weather_station` | Measurement name |
-| `INFLUX_IGNORED_FIELDS` | – | Comma-separated fields to skip |
-| `INFLUX_IGNORED_TAGS` | – | Comma-separated tags to skip |
-| `INFLUX_RECOVERY_HOLD_SECONDS` | `1800` | Recovery hold after a longer outage; `0` disables the hold |
-| `INFLUX_RECOVERY_HOLD_MIN_UNREACHABLE_SAMPLES` | `2` | Consecutive unreachable readings that trigger the hold, ≥ 1 |
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `STATION_ID` | yes | – | Station ID the station must send; choose any value |
+| `STATION_KEY` | yes | – | Station key the station must send; choose any value |
+| `STATION_MODEL` | no | `SWS 12500` | Value of the `model` tag; must not be empty |
+| `STATION_LOCALITY` | no | – | Value of the `locality` tag on every point, e.g. `Home`. Unset: no `locality` tag; see [Several stations](#several-stations) |
+| `LISTEN_HOST` | no | `0.0.0.0` | Address to listen on (`::` for IPv6) |
+| `LISTEN_PORT` | no | `80` | Port to listen on, 1–65535; see [Why port 80](#why-port-80) |
+| `TLS_CERT_FILE` | no | – | PEM certificate. Unset: plain HTTP; set: HTTPS only (see [WSLink stations](#wslink-stations)) |
+| `TLS_KEY_FILE` | no | – | PEM private key, only together with `TLS_CERT_FILE`. Unset: the key is read from `TLS_CERT_FILE` |
+| `STATION_TIMEOUT_SECONDS` | no | `300` | Warn when the station is silent for this many seconds; `0` disables the watchdog |
+| `SENSOR_NAMES` | no | `Outdoor`, `Indoor`, `Channel 1`…`Channel 7` | `name` tags as `sensor_id=value` pairs, e.g. `outdoor=Garden,ch1=Cellar`; sensors left out keep their default name |
+| `LOG_LEVEL` | no | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`; `DEBUG` shows every upload as received |
+| `INFLUX_ENABLED` | no | `false` | Write points to InfluxDB |
+| `INFLUX_DRY_RUN` | no | `false` | Print line protocol, never connect; overrides `INFLUX_ENABLED` |
+| `INFLUX_URL` | no | `http://localhost:8086` | InfluxDB URL |
+| `INFLUX_TOKEN` | with `INFLUX_ENABLED=true` | – | API token allowed to write to the bucket |
+| `INFLUX_ORG` | with `INFLUX_ENABLED=true` | – | InfluxDB organization |
+| `INFLUX_BUCKET` | no | `sensors` | Target bucket |
+| `INFLUX_MEASUREMENT` | no | `weather_station` | Measurement name; must not be empty |
+| `INFLUX_IGNORED_FIELDS` | no | – | Comma-separated [fields](#influxdb-data-model) to leave out. Unset: every field is written |
+| `INFLUX_IGNORED_TAGS` | no | – | Comma-separated tags to leave out: `sensor_id`, `name`, `model`, `locality`. Unset: every tag is written |
+| `INFLUX_RECOVERY_HOLD_SECONDS` | no | `1800` | Seconds of [recovery hold](#reachability-and-recovery-hold) after a longer outage; `0` disables the hold |
+| `INFLUX_RECOVERY_HOLD_MIN_UNREACHABLE_SAMPLES` | no | `2` | Consecutive unreachable readings that trigger the hold, ≥ 1 |
+
+The service does not start without a required variable. A `–` in the
+Default column means there is no default: the description says what
+happens when an optional variable is unset. To get a default, leave the
+variable out or commented out – an empty value (`NAME=`) is not the same
+and is rejected for several variables.
 
 Boolean variables accept `true/false`, `1/0`, `yes/no`, `on/off`.
 
 Sensor IDs are fixed: `outdoor` (7-in-1 sensor), `indoor` (console) and
-`ch1`…`ch7` (additional sensors by channel). Without `SENSOR_NAMES` the
-sensors are named `Outdoor`, `Indoor` and `Channel 1`…`Channel 7`. Names
-may contain spaces but not commas.
+`ch1`…`ch7` (additional sensors by channel). Names may contain spaces but
+not commas.
 
 Example `.env` with InfluxDB enabled:
 
