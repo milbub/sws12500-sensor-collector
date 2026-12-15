@@ -25,7 +25,19 @@ Package `src/sws12500_sensor_collector/`, one concern per module:
 - `config.py` – `Settings.from_environment()` loads and validates all env
   variables; invalid configuration raises `ValueError` → exit code 2. It
   also defines the sensor IDs (`outdoor`, `indoor`, `ch1`…`ch7`).
-- `service.py` – logging setup and `main()`.
+- `protocol.py` – wire level: PWS/WU parameter mapping, constant-time
+  credential check, imperial → metric conversion with fixed rounding
+  (documented in README "Unit conversion" – keep both in sync). An empty
+  or invalid value yields no field, never a zero.
+- `sensors.py` – `SensorReading` (UTC timestamp, values keyed by InfluxDB
+  field name), the field catalogue `FIELD_FORMATS`, and `SensorTracker`,
+  which reports a sensor missing from an upload as unreachable once it
+  has been seen.
+- `server.py` – standard-library HTTP listener. It only authenticates,
+  answers and queues uploads; `handle_request()` serves one connection
+  with a timeout so the service loop stays single-threaded.
+- `service.py` – loop that alternates `handle_request()` with processing
+  the queued uploads; signal handling, logging setup, `main()`.
 
 Entry point (`[project.scripts]`): `sws12500-sensor-collector` →
 `service:main`; `python -m sws12500_sensor_collector` runs the collector.
@@ -73,8 +85,15 @@ InfluxDB, root or systemd:
 .venv/bin/pytest
 ```
 
+- `tests/fakes.py` – sample uploads (`pws_params`) and `send()`, which
+  sends one HTTP request while a helper thread serves it and returns only
+  after that thread has finished, so tests never sleep or race.
 - `tests/conftest.py` – autouse fixture that clears every application
-  environment variable, plus `base_env` with the minimal configuration.
+  environment variable, plus `base_env`, `make_settings` and `server` (a
+  real listener on an ephemeral loopback port).
+- Expected converted values are written as literals, never computed with
+  the code under test.
+- Patch names where they are looked up, e.g. `service.parse_upload`.
 
 Every new feature or bug fix comes with tests. Run the whole suite before
 each commit; it must pass.
