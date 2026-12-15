@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import signal
+import time
 from typing import Iterator
 
 import pytest
@@ -12,9 +13,12 @@ import pytest
 from conftest import SettingsFactory
 from fakes import STATION_ID, STATION_KEY, pws_params, pws_target, send
 from sws12500_sensor_collector import service
-from sws12500_sensor_collector.sensors import SensorTracker
+from sws12500_sensor_collector.reachability import ReachabilityGate
 from sws12500_sensor_collector.server import StationServer
-from sws12500_sensor_collector.service import serve_once
+from sws12500_sensor_collector.service import Pipeline, serve_once
+from sws12500_sensor_collector.watchdog import StationWatchdog
+
+CHANNEL_MISSING = {"soiltempf": "", "soilmoisture": ""}
 
 
 @pytest.fixture(autouse=True)
@@ -28,33 +32,44 @@ def reset_stop_event() -> Iterator[None]:
 
 
 @pytest.fixture
-def tracker(server: StationServer) -> SensorTracker:
-    return SensorTracker(server.settings)
+def pipeline(server: StationServer) -> Pipeline:
+    """Processing chain with InfluxDB output switched off."""
+    return Pipeline.from_settings(server.settings)
+
+
+@pytest.fixture
+def dry_run_pipeline(make_settings: SettingsFactory) -> Pipeline:
+    """Processing chain that prints line protocol instead of writing."""
+    return Pipeline.from_settings(make_settings(INFLUX_DRY_RUN="true"))
 
 
 def upload(
     server: StationServer,
-    tracker: SensorTracker,
+    pipeline: Pipeline,
     target: str | None = None,
 ) -> int:
     """Send one upload through a complete ``serve_once`` cycle."""
     status, _, _ = send(
         pws_target() if target is None else target,
         server.port,
-        lambda: serve_once(server, tracker),
+        lambda: serve_once(server, pipeline),
     )
 
     return status
+
+
+def raw_lines(output: str) -> list[str]:
+    return [line for line in output.splitlines() if line.startswith("INFLUX RAW")]
 
 
 class TestServeOnce:
     def test_prints_one_line_per_sensor(
         self,
         server: StationServer,
-        tracker: SensorTracker,
+        pipeline: Pipeline,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        assert upload(server, tracker) == 200
+        assert upload(server, pipeline) == 200
 
         assert capsys.readouterr().out.splitlines() == [
             "Outdoor [outdoor, online]: 11.28 °C, 92 % RH, dew point 10.06 °C, "
@@ -67,13 +82,13 @@ class TestServeOnce:
     def test_missing_sensor_is_printed_as_offline(
         self,
         server: StationServer,
-        tracker: SensorTracker,
+        pipeline: Pipeline,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        upload(server, tracker)
+        upload(server, pipeline)
         capsys.readouterr()
 
-        upload(server, tracker, pws_target(pws_params(soiltempf="", soilmoisture="")))
+        upload(server, pipeline, pws_target(pws_params(**CHANNEL_MISSING)))
 
         assert capsys.readouterr().out.splitlines()[2] == (
             "Channel 1 [ch1, offline]: no measurements available"
@@ -82,10 +97,10 @@ class TestServeOnce:
     def test_rejected_upload_prints_nothing(
         self,
         server: StationServer,
-        tracker: SensorTracker,
+        pipeline: Pipeline,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        status = upload(server, tracker, pws_target(pws_params(PASSWORD="wrong")))
+        status = upload(server, pipeline, pws_target(pws_params(PASSWORD="wrong")))
 
         assert status == 401
         assert capsys.readouterr().out == ""
@@ -93,14 +108,14 @@ class TestServeOnce:
     def test_upload_without_sensor_values_is_reported(
         self,
         server: StationServer,
-        tracker: SensorTracker,
+        pipeline: Pipeline,
         capsys: pytest.CaptureFixture[str],
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         target = pws_target({"ID": STATION_ID, "PASSWORD": STATION_KEY})
 
         with caplog.at_level(logging.WARNING, logger="sws12500-sensors"):
-            assert upload(server, tracker, target) == 200
+            assert upload(server, pipeline, target) == 200
 
         assert capsys.readouterr().out == ""
         assert "contained no sensor values" in caplog.text
@@ -108,7 +123,7 @@ class TestServeOnce:
     def test_failing_upload_does_not_stop_the_service(
         self,
         server: StationServer,
-        tracker: SensorTracker,
+        pipeline: Pipeline,
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
         caplog: pytest.LogCaptureFixture,
@@ -119,19 +134,22 @@ class TestServeOnce:
         monkeypatch.setattr(service, "parse_upload", broken)
 
         with caplog.at_level(logging.ERROR, logger="sws12500-sensors"):
-            assert upload(server, tracker) == 200
+            assert upload(server, pipeline) == 200
 
         assert "Processing the upload from 127.0.0.1 failed" in caplog.text
+        assert "(consecutive failures: 1)" in caplog.text
+        assert pipeline.consecutive_failures == 1
 
         monkeypatch.undo()
         capsys.readouterr()
-        assert upload(server, tracker) == 200
+        assert upload(server, pipeline) == 200
         assert "Outdoor [outdoor, online]" in capsys.readouterr().out
+        assert pipeline.consecutive_failures == 0
 
     def test_failing_listener_does_not_stop_the_service(
         self,
         server: StationServer,
-        tracker: SensorTracker,
+        pipeline: Pipeline,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
@@ -141,23 +159,282 @@ class TestServeOnce:
         monkeypatch.setattr(server, "handle_request", broken)
 
         with caplog.at_level(logging.ERROR, logger="sws12500-sensors"):
-            serve_once(server, tracker)
+            serve_once(server, pipeline)
 
         assert "Handling a request failed" in caplog.text
 
     def test_debug_log_shows_the_upload_without_credentials(
         self,
         server: StationServer,
-        tracker: SensorTracker,
+        pipeline: Pipeline,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         with caplog.at_level(logging.DEBUG, logger="sws12500-sensors"):
-            upload(server, tracker)
+            upload(server, pipeline)
 
         assert "PWS/WU upload from 127.0.0.1" in caplog.text
         assert "'tempf': '52.3'" in caplog.text
         assert STATION_ID not in caplog.text
         assert STATION_KEY not in caplog.text
+
+
+class TestInfluxOutput:
+    def test_suffix_is_shown_only_when_output_is_active(
+        self,
+        server: StationServer,
+        pipeline: Pipeline,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        upload(server, pipeline)
+
+        assert "InfluxDB:" not in capsys.readouterr().out
+
+    def test_dry_run_prints_line_protocol_for_every_sensor(
+        self,
+        server: StationServer,
+        dry_run_pipeline: Pipeline,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        upload(server, dry_run_pipeline)
+
+        out = capsys.readouterr().out
+        assert out.count("(InfluxDB: sent)") == 3
+        lines = raw_lines(out)
+        assert len(lines) == 3
+        assert lines[1].startswith(
+            "INFLUX RAW DATA: weather_station,model=SWS\\ 12500,name=Indoor,"
+            "sensor_id=indoor humidity=44i,pressure=1013.3,temperature=22.39 "
+        )
+
+    def test_points_of_one_upload_share_its_utc_timestamp(
+        self,
+        server: StationServer,
+        dry_run_pipeline: Pipeline,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        before = time.time_ns()
+        upload(server, dry_run_pipeline)
+        after = time.time_ns()
+
+        timestamps = {
+            int(line.rsplit(" ", 1)[1]) for line in raw_lines(capsys.readouterr().out)
+        }
+
+        assert len(timestamps) == 1
+        assert before <= timestamps.pop() <= after
+
+    def test_offline_sensor_is_printed_but_not_written(
+        self,
+        server: StationServer,
+        dry_run_pipeline: Pipeline,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        upload(server, dry_run_pipeline)
+        capsys.readouterr()
+
+        upload(server, dry_run_pipeline, pws_target(pws_params(**CHANNEL_MISSING)))
+
+        out = capsys.readouterr().out
+        assert (
+            "Channel 1 [ch1, offline]: no measurements available "
+            "(InfluxDB: skipped, sensor offline)"
+        ) in out
+        lines = raw_lines(out)
+        assert len(lines) == 2
+        assert not any("sensor_id=ch1" in line for line in lines)
+
+    def test_recovery_hold_across_uploads(
+        self,
+        server: StationServer,
+        dry_run_pipeline: Pipeline,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        missing = pws_target(pws_params(**CHANNEL_MISSING))
+
+        upload(server, dry_run_pipeline)
+        upload(server, dry_run_pipeline, missing)
+        upload(server, dry_run_pipeline, missing)
+        capsys.readouterr()
+
+        upload(server, dry_run_pipeline)
+
+        out = capsys.readouterr().out
+        assert "Channel 1 [ch1, online]: 18.89 °C, 51 % RH (InfluxDB: recovery hold, " in out
+        assert not any("sensor_id=ch1" in line for line in raw_lines(out))
+        assert len(raw_lines(out)) == 2
+
+    def test_single_missing_upload_does_not_start_a_hold(
+        self,
+        server: StationServer,
+        dry_run_pipeline: Pipeline,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        upload(server, dry_run_pipeline)
+        upload(server, dry_run_pipeline, pws_target(pws_params(**CHANNEL_MISSING)))
+        capsys.readouterr()
+
+        upload(server, dry_run_pipeline)
+
+        assert len(raw_lines(capsys.readouterr().out)) == 3
+
+    def test_recovery_hold_can_be_disabled(
+        self,
+        server: StationServer,
+        make_settings: SettingsFactory,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        pipeline = Pipeline.from_settings(
+            make_settings(INFLUX_DRY_RUN="true", INFLUX_RECOVERY_HOLD_SECONDS="0")
+        )
+        missing = pws_target(pws_params(**CHANNEL_MISSING))
+
+        upload(server, pipeline)
+        upload(server, pipeline, missing)
+        upload(server, pipeline, missing)
+        capsys.readouterr()
+
+        upload(server, pipeline)
+
+        assert len(raw_lines(capsys.readouterr().out)) == 3
+
+    def test_failed_write_is_logged_and_the_next_upload_is_written(
+        self,
+        server: StationServer,
+        dry_run_pipeline: Pipeline,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        def unavailable(_readings: object) -> None:
+            raise ConnectionError("InfluxDB is down")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(dry_run_pipeline.influx, "process", unavailable)
+
+            with caplog.at_level(logging.ERROR, logger="sws12500-sensors"):
+                assert upload(server, dry_run_pipeline) == 200
+                assert upload(server, dry_run_pipeline) == 200
+
+        assert "InfluxDB is down" in caplog.text
+        assert "(consecutive failures: 2)" in caplog.text
+        capsys.readouterr()
+
+        upload(server, dry_run_pipeline)
+
+        assert len(raw_lines(capsys.readouterr().out)) == 3
+        assert dry_run_pipeline.consecutive_failures == 0
+
+
+class TestWatchdog:
+    def test_accepted_upload_feeds_the_watchdog(
+        self,
+        server: StationServer,
+        pipeline: Pipeline,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        # The station was already silent when this upload arrived.
+        pipeline.watchdog = StationWatchdog(60, now=time.monotonic() - 3600)
+        assert pipeline.watchdog.check() is True
+
+        with caplog.at_level(logging.INFO, logger="sws12500-sensors"):
+            upload(server, pipeline)
+
+        assert pipeline.watchdog.silent is False
+        assert "The station is sending data again" in caplog.text
+
+    def test_rejected_upload_does_not_feed_the_watchdog(
+        self,
+        server: StationServer,
+        pipeline: Pipeline,
+    ) -> None:
+        pipeline.watchdog = StationWatchdog(60, now=time.monotonic() - 3600)
+
+        upload(server, pipeline, pws_target(pws_params(PASSWORD="wrong")))
+
+        assert pipeline.watchdog.silent is True
+
+    def test_silence_is_detected_without_any_request(
+        self,
+        server: StationServer,
+        pipeline: Pipeline,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        monkeypatch.setattr(server, "timeout", 0.01)
+        pipeline.watchdog = StationWatchdog(60, now=time.monotonic() - 61)
+
+        with caplog.at_level(logging.WARNING, logger="sws12500-sensors"):
+            serve_once(server, pipeline)
+
+        assert "No data has been received from the station" in caplog.text
+
+
+class TestPipeline:
+    def test_from_settings_applies_the_configuration(
+        self, make_settings: SettingsFactory
+    ) -> None:
+        pipeline = Pipeline.from_settings(
+            make_settings(
+                INFLUX_DRY_RUN="true",
+                INFLUX_RECOVERY_HOLD_SECONDS="600",
+                INFLUX_RECOVERY_HOLD_MIN_UNREACHABLE_SAMPLES="5",
+                STATION_TIMEOUT_SECONDS="0",
+            )
+        )
+
+        assert isinstance(pipeline.gate, ReachabilityGate)
+        assert pipeline.gate.hold_seconds == 600
+        assert pipeline.gate.min_unreachable_samples == 5
+        assert pipeline.influx.dry_run is True
+        assert pipeline.watchdog.enabled is False
+        assert pipeline.consecutive_failures == 0
+
+
+class TestLogConfiguration:
+    def test_defaults(
+        self,
+        server: StationServer,
+        pipeline: Pipeline,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        with caplog.at_level(logging.INFO, logger="sws12500-sensors"):
+            service.log_configuration(server.settings, server, pipeline.influx)
+
+        assert f"Listening for station uploads on 127.0.0.1 port {server.port}" in caplog.text
+        assert "Configured sensor names: none" in caplog.text
+        assert "InfluxDB measurement: weather_station" in caplog.text
+        assert "InfluxDB writing is disabled" in caplog.text
+        assert "InfluxDB timestamps are generated in UTC" in caplog.text
+        assert "after 2 or more consecutive unreachable readings a 30m 00s" in caplog.text
+        assert "when the station sends nothing for 5m 00s" in caplog.text
+        assert STATION_ID not in caplog.text
+        assert STATION_KEY not in caplog.text
+
+    def test_customized(
+        self,
+        server: StationServer,
+        make_settings: SettingsFactory,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        settings = make_settings(
+            INFLUX_DRY_RUN="true",
+            INFLUX_IGNORED_FIELDS="uv_index,dew_point",
+            INFLUX_IGNORED_TAGS="room",
+            SENSOR_NAMES="outdoor=Garden,ch1=Cellar",
+            SENSOR_ROOMS="ch1=Basement",
+            STATION_TIMEOUT_SECONDS="0",
+        )
+        pipeline = Pipeline.from_settings(settings)
+
+        with caplog.at_level(logging.INFO, logger="sws12500-sensors"):
+            service.log_configuration(settings, server, pipeline.influx)
+
+        assert "Configured sensor names: outdoor=Garden, ch1=Cellar" in caplog.text
+        assert "Configured sensor rooms: ch1=Basement" in caplog.text
+        assert "Ignored InfluxDB fields: dew_point, uv_index" in caplog.text
+        assert "Ignored InfluxDB tags: room" in caplog.text
+        assert "InfluxDB dry-run is enabled" in caplog.text
+        assert "The station watchdog is disabled" in caplog.text
 
 
 class TestRun:

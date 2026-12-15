@@ -1,15 +1,17 @@
-"""Shared fixtures: a clean environment and the minimal configuration."""
+"""Shared fixtures: a clean environment, loopback listener and reading factory."""
 
 from __future__ import annotations
 
 import os
 from dataclasses import replace
-from typing import Callable, Iterator
+from datetime import datetime, timezone
+from typing import Any, Callable, Iterator
 
 import pytest
 
 from fakes import STATION_ID, STATION_KEY
 from sws12500_sensor_collector.config import Settings
+from sws12500_sensor_collector.sensors import SensorReading
 from sws12500_sensor_collector.server import StationServer
 
 # Every application environment variable starts with one of these.
@@ -69,3 +71,23 @@ def server(make_settings: SettingsFactory) -> Iterator[StationServer]:
     yield station_server
 
     station_server.server_close()
+
+
+@pytest.fixture
+def make_reading() -> Callable[..., SensorReading]:
+    """Factory for ``SensorReading`` with sensible defaults."""
+
+    def factory(**overrides: Any) -> SensorReading:
+        values: dict[str, Any] = {
+            "sensor_id": "ch1",
+            "name": "Channel 1",
+            "model": "SWS 12500",
+            "room": None,
+            "reachable": True,
+            "values": {"temperature": 21.5, "humidity": 45},
+            "observed_at": datetime(2026, 1, 1, tzinfo=timezone.utc),
+        }
+        values.update(overrides)
+        return SensorReading(**values)
+
+    return factory

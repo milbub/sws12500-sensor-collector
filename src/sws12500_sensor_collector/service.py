@@ -1,4 +1,4 @@
-"""Collector service: receive station uploads and print the readings.
+"""Collector service: receive station uploads and write them to InfluxDB.
 
 Run it with the ``sws12500-sensor-collector`` command or
 ``python -m sws12500_sensor_collector``.
@@ -11,17 +11,49 @@ import os
 import signal
 import threading
 import time as time_module
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from .config import Settings
+from .influx import InfluxOutput
 from .protocol import parse_upload, redact_credentials
-from .sensors import SensorTracker
+from .reachability import ReachabilityGate, format_duration
+from .sensors import SensorReading, SensorTracker
 from .server import StationServer, Upload, create_server
+from .watchdog import StationWatchdog
 
 
 LOGGER = logging.getLogger("sws12500-sensors")
 STOP_EVENT = threading.Event()
+
+
+@dataclass(slots=True)
+class Pipeline:
+    """Everything an upload passes through after it has been received."""
+
+    tracker: SensorTracker
+    gate: ReachabilityGate
+    influx: InfluxOutput
+    watchdog: StationWatchdog
+
+    # Uploads that could not be processed since the last successful one.
+    consecutive_failures: int = 0
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> "Pipeline":
+        """Create the processing chain for the given configuration."""
+        return cls(
+            tracker=SensorTracker(settings),
+            gate=ReachabilityGate(
+                hold_seconds=settings.influx_recovery_hold_seconds,
+                min_unreachable_samples=(
+                    settings.influx_recovery_hold_min_unreachable_samples
+                ),
+            ),
+            influx=InfluxOutput(settings),
+            watchdog=StationWatchdog(settings.station_timeout_seconds),
+        )
 
 
 def install_signal_handlers() -> None:
@@ -35,13 +67,69 @@ def install_signal_handlers() -> None:
     signal.signal(signal.SIGTERM, stop_handler)
 
 
-def log_configuration(settings: Settings, server: StationServer) -> None:
+def log_configuration(
+    settings: Settings,
+    server: StationServer,
+    influx: InfluxOutput,
+) -> None:
     """Log the effective application configuration."""
     LOGGER.info(
         "Listening for station uploads on %s port %d",
         settings.listen_host,
         server.port,
     )
+
+    for label, mapping in (
+        ("names", settings.sensor_names),
+        ("rooms", settings.sensor_rooms),
+    ):
+        LOGGER.info(
+            "Configured sensor %s: %s",
+            label,
+            (
+                ", ".join(
+                    f"{sensor_id}={value}"
+                    for sensor_id, value in mapping.items()
+                )
+                if mapping
+                else "none"
+            ),
+        )
+
+    LOGGER.info(
+        "InfluxDB measurement: %s",
+        settings.influx_measurement,
+    )
+
+    LOGGER.info(
+        "Ignored InfluxDB fields: %s",
+        (
+            ", ".join(sorted(settings.influx_ignored_fields))
+            if settings.influx_ignored_fields
+            else "none"
+        ),
+    )
+
+    LOGGER.info(
+        "Ignored InfluxDB tags: %s",
+        (
+            ", ".join(sorted(settings.influx_ignored_tags))
+            if settings.influx_ignored_tags
+            else "none"
+        ),
+    )
+
+    if influx.dry_run:
+        LOGGER.info(
+            "InfluxDB dry-run is enabled; "
+            "data will be printed but not sent"
+        )
+        LOGGER.info("InfluxDB writing is disabled")
+    else:
+        LOGGER.info(
+            "InfluxDB writing is %s",
+            "enabled" if influx.enabled else "disabled",
+        )
 
     local_now = datetime.now().astimezone()
 
@@ -50,9 +138,27 @@ def log_configuration(settings: Settings, server: StationServer) -> None:
         local_now.strftime("%Y-%m-%d %H:%M:%S %Z (%z)"),
     )
 
+    LOGGER.info("InfluxDB timestamps are generated in UTC")
 
-def process_upload(upload: Upload, tracker: SensorTracker) -> None:
-    """Convert one upload into readings and print them."""
+    LOGGER.info(
+        "Readings of unreachable sensors are not written to InfluxDB; "
+        "after %d or more consecutive unreachable readings a %s recovery "
+        "hold applies",
+        settings.influx_recovery_hold_min_unreachable_samples,
+        format_duration(settings.influx_recovery_hold_seconds),
+    )
+
+    if settings.station_timeout_seconds > 0:
+        LOGGER.info(
+            "A warning is logged when the station sends nothing for %s",
+            format_duration(settings.station_timeout_seconds),
+        )
+    else:
+        LOGGER.info("The station watchdog is disabled")
+
+
+def process_upload(upload: Upload, pipeline: Pipeline) -> None:
+    """Convert one upload into readings, print them and write them."""
     LOGGER.debug(
         "%s upload from %s: %s",
         upload.protocol.value,
@@ -60,7 +166,7 @@ def process_upload(upload: Upload, tracker: SensorTracker) -> None:
         redact_credentials(upload.params, upload.protocol),
     )
 
-    readings = tracker.readings(
+    readings = pipeline.tracker.readings(
         parse_upload(upload.protocol, upload.params),
         upload.received_at,
     )
@@ -73,14 +179,30 @@ def process_upload(upload: Upload, tracker: SensorTracker) -> None:
         )
         return
 
+    readings_to_send: list[SensorReading] = []
+
     for reading in readings:
-        print(reading.display_line(), flush=True)
+        # Reachability is tracked even when InfluxDB output is off, so
+        # enabling it later does not change the semantics.
+        decision = pipeline.gate.evaluate(reading)
+        line = reading.display_line()
+
+        if pipeline.influx.active:
+            line = f"{line} ({decision.describe()})"
+
+        print(line, flush=True)
+
+        if decision.send:
+            readings_to_send.append(reading)
+
+    pipeline.influx.process(readings_to_send)
 
 
-def serve_once(server: StationServer, tracker: SensorTracker) -> None:
+def serve_once(server: StationServer, pipeline: Pipeline) -> None:
     """Wait briefly for one request and process the uploads it produced.
 
-    A failing request or upload is logged and never stops the service.
+    A failing request, upload or InfluxDB write is logged and never stops
+    the service; the station simply uploads again.
     """
     try:
         server.handle_request()
@@ -88,26 +210,40 @@ def serve_once(server: StationServer, tracker: SensorTracker) -> None:
         LOGGER.exception("Handling a request failed. The service continues.")
 
     for upload in server.take_uploads():
+        pipeline.watchdog.record_upload()
+
         try:
-            process_upload(upload, tracker)
+            process_upload(upload, pipeline)
+            pipeline.consecutive_failures = 0
         except Exception:
+            pipeline.consecutive_failures += 1
+
             LOGGER.exception(
-                "Processing the upload from %s failed. "
-                "The service continues.",
+                "Processing the upload from %s failed "
+                "(consecutive failures: %d). "
+                "The next upload will be processed as usual.",
                 upload.client,
+                pipeline.consecutive_failures,
             )
+
+    pipeline.watchdog.check()
 
 
 def run(settings: Settings) -> None:
     """Receive and process station uploads until asked to stop."""
     server = create_server(settings)
-    tracker = SensorTracker(settings)
 
     try:
-        log_configuration(settings, server)
+        pipeline = Pipeline.from_settings(settings)
 
-        while not STOP_EVENT.is_set():
-            serve_once(server, tracker)
+        try:
+            log_configuration(settings, server, pipeline.influx)
+
+            while not STOP_EVENT.is_set():
+                serve_once(server, pipeline)
+
+        finally:
+            pipeline.influx.close()
 
     finally:
         server.server_close()

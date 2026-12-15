@@ -33,11 +33,22 @@ Package `src/sws12500_sensor_collector/`, one concern per module:
   field name), the field catalogue `FIELD_FORMATS`, and `SensorTracker`,
   which reports a sensor missing from an upload as unreachable once it
   has been seen.
+- `reachability.py` – `ReachabilityGate` decides per sensor whether a
+  reading is written: unreachable readings are skipped, and a longer
+  outage starts an in-memory recovery hold (monotonic clock) after the
+  sensor reports again. Same rules as dirigera-sensor-collector; they are
+  documented in README "Reachability and recovery hold" – keep both in
+  sync.
+- `influx.py` – `InfluxOutput` builds `influxdb_client.Point`s, imported
+  lazily; dry-run never opens a connection.
+- `watchdog.py` – `StationWatchdog` warns once when no authenticated
+  upload arrived for `STATION_TIMEOUT_SECONDS` and reports the recovery.
 - `server.py` – standard-library HTTP listener. It only authenticates,
   answers and queues uploads; `handle_request()` serves one connection
   with a timeout so the service loop stays single-threaded.
-- `service.py` – loop that alternates `handle_request()` with processing
-  the queued uploads; signal handling, logging setup, `main()`.
+- `service.py` – `Pipeline` (tracker, gate, InfluxDB output, watchdog)
+  and the loop that alternates `handle_request()` with processing the
+  queued uploads; signal handling, logging setup, `main()`.
 
 Entry point (`[project.scripts]`): `sws12500-sensor-collector` →
 `service:main`; `python -m sws12500_sensor_collector` runs the collector.
@@ -93,7 +104,16 @@ InfluxDB, root or systemd:
   real listener on an ephemeral loopback port).
 - Expected converted values are written as literals, never computed with
   the code under test.
+- Time-dependent logic takes an injectable monotonic time (`now=` for
+  `ReachabilityGate` and `StationWatchdog`); tests pass explicit values
+  instead of sleeping.
 - Patch names where they are looked up, e.g. `service.parse_upload`.
+  InfluxDB writes are tested by monkeypatching
+  `influxdb_client.InfluxDBClient`; dry-run output is asserted as exact
+  line protocol.
+- InfluxDB field types must stay stable (`humidity` and `wind_direction`
+  are integers, everything else is a float): a type change makes
+  InfluxDB reject the points.
 
 Every new feature or bug fix comes with tests. Run the whole suite before
 each commit; it must pass.
