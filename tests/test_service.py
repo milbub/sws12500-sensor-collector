@@ -11,7 +11,15 @@ from typing import Iterator
 import pytest
 
 from conftest import SettingsFactory
-from fakes import STATION_ID, STATION_KEY, pws_params, pws_target, send
+from fakes import (
+    STATION_ID,
+    STATION_KEY,
+    pws_params,
+    pws_target,
+    send,
+    wslink_params,
+    wslink_target,
+)
 from sws12500_sensor_collector import service
 from sws12500_sensor_collector.reachability import ReachabilityGate
 from sws12500_sensor_collector.server import StationServer
@@ -325,6 +333,84 @@ class TestInfluxOutput:
         assert dry_run_pipeline.consecutive_failures == 0
 
 
+class TestWslink:
+    def test_upload_is_printed_and_written_like_pws(
+        self,
+        server: StationServer,
+        dry_run_pipeline: Pipeline,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        assert upload(server, dry_run_pipeline, wslink_target()) == 200
+
+        out = capsys.readouterr().out
+        printed = [line for line in out.splitlines() if "InfluxDB:" in line]
+        # Channels 2 and 3 are reported as not connected and were never
+        # seen, so they are not listed.
+        assert [line.split(" [")[0] for line in printed] == [
+            "Outdoor",
+            "Indoor",
+            "Channel 1",
+        ]
+        lines = raw_lines(out)
+        assert len(lines) == 3
+        assert lines[2].startswith(
+            "INFLUX RAW DATA: weather_station,model=SWS\\ 12500,name=Channel\\ 1,"
+            "sensor_id=ch1 battery_ok=0i,humidity=51i,temperature=18.9 "
+        )
+
+    def test_disconnected_sensor_is_not_written_despite_its_values(
+        self,
+        server: StationServer,
+        dry_run_pipeline: Pipeline,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        upload(server, dry_run_pipeline, wslink_target())
+        capsys.readouterr()
+
+        upload(server, dry_run_pipeline, wslink_target(wslink_params(t1cn="0")))
+
+        out = capsys.readouterr().out
+        assert "Outdoor [outdoor, offline]: 11.30 °C" in out
+        assert "(InfluxDB: skipped, sensor offline)" in out
+        assert not any("sensor_id=outdoor" in line for line in raw_lines(out))
+        assert len(raw_lines(out)) == 2
+
+    def test_connection_flags_drive_the_recovery_hold(
+        self,
+        server: StationServer,
+        dry_run_pipeline: Pipeline,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        disconnected = wslink_target(wslink_params(t234c1cn="0"))
+
+        upload(server, dry_run_pipeline, wslink_target())
+        upload(server, dry_run_pipeline, disconnected)
+        upload(server, dry_run_pipeline, disconnected)
+        capsys.readouterr()
+
+        upload(server, dry_run_pipeline, wslink_target())
+
+        out = capsys.readouterr().out
+        assert "Channel 1 [ch1, online]: 18.90 °C, 51 % RH, battery low (InfluxDB: recovery hold, " in out
+        assert not any("sensor_id=ch1" in line for line in raw_lines(out))
+
+    def test_station_model_tag(
+        self,
+        server: StationServer,
+        make_settings: SettingsFactory,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        pipeline = Pipeline.from_settings(
+            make_settings(INFLUX_DRY_RUN="true", STATION_MODEL="SWS 16600")
+        )
+
+        upload(server, pipeline, wslink_target())
+
+        assert all(
+            "model=SWS\\ 16600," in line for line in raw_lines(capsys.readouterr().out)
+        )
+
+
 class TestWatchdog:
     def test_accepted_upload_feeds_the_watchdog(
         self,
@@ -400,7 +486,11 @@ class TestLogConfiguration:
         with caplog.at_level(logging.INFO, logger="sws12500-sensors"):
             service.log_configuration(server.settings, server, pipeline.influx)
 
-        assert f"Listening for station uploads on 127.0.0.1 port {server.port}" in caplog.text
+        assert (
+            f"Listening for station uploads on 127.0.0.1 port {server.port} "
+            "(plain HTTP)"
+        ) in caplog.text
+        assert "Station model: SWS 12500" in caplog.text
         assert "Configured sensor names: none" in caplog.text
         assert "InfluxDB measurement: weather_station" in caplog.text
         assert "InfluxDB writing is disabled" in caplog.text

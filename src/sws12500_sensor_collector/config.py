@@ -129,8 +129,11 @@ class Settings:
 
     station_id: str
     station_key: str
+    station_model: str
     listen_host: str
     listen_port: int
+    tls_cert_file: str
+    tls_key_file: str
     station_timeout_seconds: float
     sensor_names: Mapping[str, str]
     sensor_rooms: Mapping[str, str]
@@ -173,6 +176,10 @@ class Settings:
                 "STATION_KEY",
                 "",
             ).strip(),
+            station_model=os.getenv(
+                "STATION_MODEL",
+                "SWS 12500",
+            ).strip(),
             listen_host=os.getenv(
                 "LISTEN_HOST",
                 "0.0.0.0",
@@ -181,6 +188,14 @@ class Settings:
                 "LISTEN_PORT",
                 default=80,
             ),
+            tls_cert_file=os.getenv(
+                "TLS_CERT_FILE",
+                "",
+            ).strip(),
+            tls_key_file=os.getenv(
+                "TLS_KEY_FILE",
+                "",
+            ).strip(),
             station_timeout_seconds=env_float(
                 "STATION_TIMEOUT_SECONDS",
                 default=300.0,
@@ -249,12 +264,24 @@ class Settings:
                 "Set it to the Station key configured in the weather station."
             )
 
+        if not self.station_model:
+            raise ValueError(
+                "STATION_MODEL must not be empty. "
+                "Add model to INFLUX_IGNORED_TAGS to leave the tag out."
+            )
+
         if not self.listen_host:
             raise ValueError("LISTEN_HOST must not be empty")
 
         if not 1 <= self.listen_port <= 65535:
             raise ValueError(
                 "LISTEN_PORT must be between 1 and 65535"
+            )
+
+        if self.tls_key_file and not self.tls_cert_file:
+            raise ValueError(
+                "TLS_KEY_FILE is set, but TLS_CERT_FILE is empty. "
+                "Set both to enable HTTPS, or neither."
             )
 
         if self.station_timeout_seconds < 0:

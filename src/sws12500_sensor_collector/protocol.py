@@ -1,11 +1,17 @@
-"""Station upload protocol: authentication, parsing and unit conversion.
+"""Station upload protocols: authentication, parsing and unit conversion.
 
-The station pushes its data as HTTP query parameters. With firmware older
-than 3.0 it uses the PWS/WU (Weather Underground) protocol, which is
-imperial; everything is converted to metric units here, so the rest of the
-application never sees an imperial value.
+The station pushes its data as HTTP parameters, in one of two protocols:
 
-The parameter mapping is derived from
+* PWS/WU (Weather Underground) – SWS 12500 with firmware older than 3.0.
+  Values are imperial; everything is converted to metric units here, so
+  the rest of the application never sees an imperial value.
+* WSLink – SWS 16600 and SWS 12500 with firmware 3.0 or newer. Values are
+  already metric, and the station also reports whether each sensor is
+  connected and whether its battery is low.
+
+Both protocols produce the same field names and units.
+
+The parameter mappings are derived from
 https://github.com/schizza/SWS-12500-custom-component (MIT).
 """
 
@@ -30,10 +36,13 @@ LOGGER = logging.getLogger("sws12500-sensors")
 
 
 PWS_PATH = "/weatherstation/updateweatherstation.php"
+WSLINK_PATH = "/data/upload.php"
 
-# Query parameters that carry the station credentials.
+# Parameters that carry the station credentials.
 PWS_ID_PARAMETER = "ID"
 PWS_KEY_PARAMETER = "PASSWORD"
+WSLINK_ID_PARAMETER = "wsid"
+WSLINK_KEY_PARAMETER = "wspw"
 
 REDACTED = "<redacted>"
 
@@ -42,6 +51,7 @@ class Protocol(Enum):
     """Upload protocol spoken by the station."""
 
     PWS = "PWS/WU"
+    WSLINK = "WSLink"
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +66,10 @@ PROTOCOL_SPECS: Mapping[Protocol, ProtocolSpec] = {
     Protocol.PWS: ProtocolSpec(
         id_parameter=PWS_ID_PARAMETER,
         key_parameter=PWS_KEY_PARAMETER,
+    ),
+    Protocol.WSLINK: ProtocolSpec(
+        id_parameter=WSLINK_ID_PARAMETER,
+        key_parameter=WSLINK_KEY_PARAMETER,
     ),
 }
 
@@ -78,6 +92,16 @@ def mph_to_ms(value: float) -> float:
 def inches_to_mm(value: float) -> float:
     """Convert inches (or in/h) to mm (or mm/h), rounded to one decimal."""
     return round(value * 25.4, 1)
+
+
+def two_decimals(value: float) -> float:
+    """Round a value that is already metric to two decimals."""
+    return round(float(value), 2)
+
+
+def one_decimal(value: float) -> float:
+    """Round a value that is already metric to one decimal."""
+    return round(float(value), 1)
 
 
 def whole_number(value: float) -> int:
@@ -168,7 +192,67 @@ def _build_pws_fields() -> dict[str, FieldSpec]:
     return fields
 
 
+def _build_wslink_fields() -> dict[str, FieldSpec]:
+    """Build the WSLink parameter mapping.
+
+    WSLink values are metric; they are only rounded like the converted
+    PWS/WU values so both protocols store identical field types.
+    """
+    outdoor = OUTDOOR_SENSOR_ID
+    indoor = INDOOR_SENSOR_ID
+
+    fields = {
+        "t1tem": FieldSpec(outdoor, "temperature", two_decimals),
+        "t1hum": FieldSpec(outdoor, "humidity", whole_number),
+        "t1dew": FieldSpec(outdoor, "dew_point", two_decimals),
+        "t1heat": FieldSpec(outdoor, "heat_index", two_decimals),
+        "t1chill": FieldSpec(outdoor, "wind_chill", two_decimals),
+        "t1wbgt": FieldSpec(outdoor, "wbgt", two_decimals),
+        "t1ws": FieldSpec(outdoor, "wind_speed", two_decimals),
+        "t1wgust": FieldSpec(outdoor, "wind_gust", two_decimals),
+        "t1wdir": FieldSpec(outdoor, "wind_direction", whole_number),
+        "t1rainra": FieldSpec(outdoor, "rain_rate", one_decimal),
+        "t1rainhr": FieldSpec(outdoor, "rain_hourly", one_decimal),
+        "t1raindy": FieldSpec(outdoor, "rain_daily", one_decimal),
+        "t1rainwy": FieldSpec(outdoor, "rain_weekly", one_decimal),
+        "t1rainmth": FieldSpec(outdoor, "rain_monthly", one_decimal),
+        "t1rainyr": FieldSpec(outdoor, "rain_yearly", one_decimal),
+        "t1solrad": FieldSpec(outdoor, "solar_radiation", as_sent),
+        "t1uvi": FieldSpec(outdoor, "uv_index", as_sent),
+        "t1bat": FieldSpec(outdoor, "battery_ok", whole_number),
+        "intem": FieldSpec(indoor, "temperature", two_decimals),
+        "inhum": FieldSpec(indoor, "humidity", whole_number),
+        "rbar": FieldSpec(indoor, "pressure", one_decimal),
+        "inbat": FieldSpec(indoor, "battery_ok", whole_number),
+    }
+
+    for channel in range(1, CHANNEL_COUNT + 1):
+        sensor_id = f"ch{channel}"
+        prefix = f"t234c{channel}"
+        fields[f"{prefix}tem"] = FieldSpec(sensor_id, "temperature", two_decimals)
+        fields[f"{prefix}hum"] = FieldSpec(sensor_id, "humidity", whole_number)
+        fields[f"{prefix}bat"] = FieldSpec(sensor_id, "battery_ok", whole_number)
+
+    return fields
+
+
+def _build_wslink_connections() -> dict[str, str]:
+    """Map the WSLink connection flags to sensor IDs.
+
+    A flag is ``1`` while the console receives the sensor. The console
+    itself (``indoor``) has no flag.
+    """
+    connections = {"t1cn": OUTDOOR_SENSOR_ID}
+
+    for channel in range(1, CHANNEL_COUNT + 1):
+        connections[f"t234c{channel}cn"] = f"ch{channel}"
+
+    return connections
+
+
 PWS_FIELDS: Mapping[str, FieldSpec] = _build_pws_fields()
+WSLINK_FIELDS: Mapping[str, FieldSpec] = _build_wslink_fields()
+WSLINK_CONNECTIONS: Mapping[str, str] = _build_wslink_connections()
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,6 +261,10 @@ class SensorPayload:
 
     sensor_id: str
     values: Mapping[str, int | float]
+
+    # Whether the station reports the sensor as connected; ``None`` when
+    # the upload does not say (PWS/WU never does).
+    connected: bool | None = None
 
 
 def credentials_match(
@@ -262,6 +350,32 @@ def parse_pws(params: Mapping[str, str]) -> list[SensorPayload]:
     ]
 
 
+def parse_wslink(params: Mapping[str, str]) -> list[SensorPayload]:
+    """Split a WSLink upload into per-sensor values and connection states.
+
+    A sensor is returned when it has at least one value or a connection
+    flag, ordered as ``SENSOR_IDS``.
+    """
+    values = _collect(params, WSLINK_FIELDS)
+    connected: dict[str, bool] = {}
+
+    for parameter, sensor_id in WSLINK_CONNECTIONS.items():
+        flag = parse_number(params.get(parameter))
+
+        if flag is not None:
+            connected[sensor_id] = flag == 1
+
+    return [
+        SensorPayload(
+            sensor_id=sensor_id,
+            values=values.get(sensor_id, {}),
+            connected=connected.get(sensor_id),
+        )
+        for sensor_id in SENSOR_IDS
+        if sensor_id in values or sensor_id in connected
+    ]
+
+
 def parse_upload(
     protocol: Protocol,
     params: Mapping[str, str],
@@ -269,5 +383,8 @@ def parse_upload(
     """Parse an authenticated upload of the given protocol."""
     if protocol is Protocol.PWS:
         return parse_pws(params)
+
+    if protocol is Protocol.WSLINK:
+        return parse_wslink(params)
 
     raise ValueError(f"Unsupported protocol: {protocol}")

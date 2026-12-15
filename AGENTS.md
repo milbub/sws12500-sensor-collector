@@ -25,14 +25,15 @@ Package `src/sws12500_sensor_collector/`, one concern per module:
 - `config.py` – `Settings.from_environment()` loads and validates all env
   variables; invalid configuration raises `ValueError` → exit code 2. It
   also defines the sensor IDs (`outdoor`, `indoor`, `ch1`…`ch7`).
-- `protocol.py` – wire level: PWS/WU parameter mapping, constant-time
-  credential check, imperial → metric conversion with fixed rounding
-  (documented in README "Unit conversion" – keep both in sync). An empty
-  or invalid value yields no field, never a zero.
+- `protocol.py` – wire level: PWS/WU and WSLink parameter mappings,
+  constant-time credential check, imperial → metric conversion with fixed
+  rounding (documented in README "Unit conversion" – keep both in sync).
+  An empty or invalid value yields no field, never a zero. Both protocols
+  must produce the same field names, units and types.
 - `sensors.py` – `SensorReading` (UTC timestamp, values keyed by InfluxDB
   field name), the field catalogue `FIELD_FORMATS`, and `SensorTracker`,
-  which reports a sensor missing from an upload as unreachable once it
-  has been seen.
+  which reports a sensor as unreachable once it has been seen and then is
+  missing from an upload (PWS/WU) or flagged as disconnected (WSLink).
 - `reachability.py` – `ReachabilityGate` decides per sensor whether a
   reading is written: unreachable readings are skipped, and a longer
   outage starts an in-memory recovery hold (monotonic clock) after the
@@ -43,9 +44,11 @@ Package `src/sws12500_sensor_collector/`, one concern per module:
   lazily; dry-run never opens a connection.
 - `watchdog.py` – `StationWatchdog` warns once when no authenticated
   upload arrived for `STATION_TIMEOUT_SECONDS` and reports the recovery.
-- `server.py` – standard-library HTTP listener. It only authenticates,
-  answers and queues uploads; `handle_request()` serves one connection
-  with a timeout so the service loop stays single-threaded.
+- `server.py` – standard-library HTTP(S) listener for both routes
+  (`GET` and `POST`). It only authenticates, answers and queues uploads;
+  `handle_request()` serves one connection with a timeout so the service
+  loop stays single-threaded. With `TLS_CERT_FILE` the handshake is done
+  per accepted connection under the same timeout.
 - `service.py` – `Pipeline` (tracker, gate, InfluxDB output, watchdog)
   and the loop that alternates `handle_request()` with processing the
   queued uploads; signal handling, logging setup, `main()`.
@@ -104,12 +107,15 @@ InfluxDB, root or systemd:
 .venv/bin/pytest
 ```
 
-- `tests/fakes.py` – sample uploads (`pws_params`) and `send()`, which
-  sends one HTTP request while a helper thread serves it and returns only
-  after that thread has finished, so tests never sleep or race.
+- `tests/fakes.py` – sample uploads (`pws_params`, `wslink_params`) and
+  `send()`, which sends one HTTP request while a helper thread serves it
+  and returns only after that thread has finished, so tests never sleep
+  or race.
 - `tests/conftest.py` – autouse fixture that clears every application
   environment variable, plus `base_env`, `make_settings` and `server` (a
-  real listener on an ephemeral loopback port).
+  real listener on an ephemeral loopback port). The TLS tests create a
+  self-signed certificate with the `openssl` command and are skipped
+  when it is missing.
 - Expected converted values are written as literals, never computed with
   the code under test.
 - Time-dependent logic takes an injectable monotonic time (`now=` for

@@ -107,10 +107,16 @@ class InfluxOutput:
 
     def create_point(self, reading: SensorReading) -> Any | None:
         """Create one filtered InfluxDB point."""
+        measured = reading.measurement_fields()
+
+        # A connected sensor may send no value at all; there is nothing to
+        # write and nothing wrong with the configuration.
+        if not measured:
+            return None
+
         fields = {
             field_name: field_value
-            for field_name, field_value
-            in reading.measurement_fields().items()
+            for field_name, field_value in measured.items()
             if field_name
             not in self._settings.influx_ignored_fields
         }

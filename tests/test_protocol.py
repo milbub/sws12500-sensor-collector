@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from fakes import STATION_ID, STATION_KEY, pws_params
+from fakes import STATION_ID, STATION_KEY, pws_params, wslink_params
 from sws12500_sensor_collector.protocol import (
     PWS_FIELDS,
+    WSLINK_CONNECTIONS,
+    WSLINK_FIELDS,
     Protocol,
     SensorPayload,
     as_sent,
@@ -15,10 +17,13 @@ from sws12500_sensor_collector.protocol import (
     inches_to_mm,
     inhg_to_hpa,
     mph_to_ms,
+    one_decimal,
     parse_number,
     parse_pws,
     parse_upload,
+    parse_wslink,
     redact_credentials,
+    two_decimals,
     whole_number,
 )
 
@@ -80,6 +85,13 @@ class TestConversions:
         assert whole_number(224.6) == 225
         assert as_sent(120) == 120.0
         assert isinstance(as_sent(120), float)
+
+    def test_metric_values_are_only_rounded(self) -> None:
+        assert two_decimals(11.279999) == 11.28
+        assert type(two_decimals(11)) is float
+        assert one_decimal(1013.25) == 1013.2
+        assert one_decimal(0.26) == 0.3
+        assert type(one_decimal(5)) is float
 
 
 class TestParseNumber:
@@ -213,6 +225,125 @@ class TestParsePws:
         assert parse_upload(Protocol.PWS, pws_params()) == parse_pws(pws_params())
 
 
+class TestParseWslink:
+    def test_complete_upload(self) -> None:
+        payloads = parse_wslink(wslink_params())
+
+        assert [payload.sensor_id for payload in payloads] == [
+            "outdoor",
+            "indoor",
+            "ch1",
+            "ch2",
+            "ch3",
+        ]
+        assert by_sensor(payloads) == {
+            "outdoor": {
+                "temperature": 11.3,
+                "humidity": 92,
+                "dew_point": 10.1,
+                "heat_index": 11.3,
+                "wind_chill": 10.4,
+                "wbgt": 10.8,
+                "wind_speed": 2.1,
+                "wind_gust": 4.0,
+                "wind_direction": 225,
+                "rain_rate": 0.0,
+                "rain_hourly": 0.2,
+                "rain_daily": 1.2,
+                "rain_weekly": 5.4,
+                "rain_monthly": 20.1,
+                "rain_yearly": 320.5,
+                "solar_radiation": 120.5,
+                "uv_index": 1.0,
+                "battery_ok": 1,
+            },
+            "indoor": {
+                "temperature": 22.4,
+                "humidity": 44,
+                "pressure": 1013.3,
+                "battery_ok": 1,
+            },
+            "ch1": {
+                "temperature": 18.9,
+                "humidity": 51,
+                "battery_ok": 0,
+            },
+            "ch2": {},
+            "ch3": {},
+        }
+
+    def test_connection_flags(self) -> None:
+        connected = {
+            payload.sensor_id: payload.connected
+            for payload in parse_wslink(wslink_params())
+        }
+
+        assert connected == {
+            "outdoor": True,
+            "indoor": None,  # the console has no connection flag
+            "ch1": True,
+            "ch2": False,
+            "ch3": False,
+        }
+
+    @pytest.mark.parametrize(
+        ("flag", "expected"),
+        [("1", True), ("1.0", True), ("0", False), ("2", False), ("", None), ("x", None)],
+    )
+    def test_connection_flag_values(self, flag: str, expected: bool | None) -> None:
+        (outdoor,) = [
+            payload
+            for payload in parse_wslink(wslink_params(t1cn=flag))
+            if payload.sensor_id == "outdoor"
+        ]
+
+        assert outdoor.connected is expected
+
+    def test_values_are_not_converted_but_types_match_pws(self) -> None:
+        wslink = by_sensor(parse_wslink(wslink_params(t1tem="11", t1uvi="1", rbar="1013")))
+        pws = by_sensor(parse_pws(pws_params()))
+
+        assert wslink["outdoor"]["temperature"] == 11.0
+
+        for sensor_id, values in pws.items():
+            for field, value in values.items():
+                assert type(wslink[sensor_id][field]) is type(value), (sensor_id, field)
+
+    def test_empty_value_yields_no_field(self) -> None:
+        values = by_sensor(parse_wslink(wslink_params(t1tem="", t1bat="", intem=None)))
+
+        assert "temperature" not in values["outdoor"]
+        assert "battery_ok" not in values["outdoor"]
+        assert "temperature" not in values["indoor"]
+
+    def test_sensor_without_values_and_flag_is_omitted(self) -> None:
+        payloads = parse_wslink({"intem": "20", "inhum": "40"})
+
+        assert [payload.sensor_id for payload in payloads] == ["indoor"]
+
+    def test_channel_parameters(self) -> None:
+        for channel in range(1, 8):
+            sensor_id = f"ch{channel}"
+            assert WSLINK_FIELDS[f"t234c{channel}tem"].sensor_id == sensor_id
+            assert WSLINK_FIELDS[f"t234c{channel}hum"].sensor_id == sensor_id
+            assert WSLINK_FIELDS[f"t234c{channel}bat"].sensor_id == sensor_id
+            assert WSLINK_CONNECTIONS[f"t234c{channel}cn"] == sensor_id
+
+        assert WSLINK_CONNECTIONS["t1cn"] == "outdoor"
+        assert "t234c8tem" not in WSLINK_FIELDS
+
+    def test_both_protocols_use_the_same_field_names(self) -> None:
+        pws_fields = {(spec.sensor_id, spec.field) for spec in PWS_FIELDS.values()}
+        wslink_fields = {(spec.sensor_id, spec.field) for spec in WSLINK_FIELDS.values()}
+
+        assert pws_fields <= wslink_fields
+
+    def test_parse_upload_dispatches_by_protocol(self) -> None:
+        assert parse_upload(Protocol.WSLINK, wslink_params()) == parse_wslink(
+            wslink_params()
+        )
+
+
 class TestCredentials:
     def test_match(self) -> None:
         assert credentials_match(
@@ -243,6 +374,28 @@ class TestCredentials:
 
         assert credentials_match(params, Protocol.PWS, "stanice-č", "klíč")
         assert not credentials_match(params, Protocol.PWS, "stanice-c", "klíč")
+
+    def test_wslink_uses_its_own_parameters(self) -> None:
+        assert credentials_match(
+            wslink_params(), Protocol.WSLINK, STATION_ID, STATION_KEY
+        )
+        assert not credentials_match(
+            wslink_params(wspw="other"), Protocol.WSLINK, STATION_ID, STATION_KEY
+        )
+        # Credentials under the names of the other protocol do not count.
+        assert not credentials_match(
+            pws_params(), Protocol.WSLINK, STATION_ID, STATION_KEY
+        )
+        assert not credentials_match(
+            wslink_params(), Protocol.PWS, STATION_ID, STATION_KEY
+        )
+
+    def test_redact_wslink_credentials(self) -> None:
+        redacted = redact_credentials(wslink_params(), Protocol.WSLINK)
+
+        assert redacted["wsid"] == "<redacted>"
+        assert redacted["wspw"] == "<redacted>"
+        assert redacted["t1tem"] == "11.3"
 
     def test_redact_credentials(self) -> None:
         redacted = redact_credentials(pws_params(), Protocol.PWS)

@@ -176,12 +176,27 @@ def test_reading_without_values_creates_no_point(
     make_settings: SettingsFactory,
     make_reading: ReadingFactory,
     capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     influx = InfluxOutput(make_settings(INFLUX_DRY_RUN="true"))
 
     influx.process([make_reading(values={})])
 
     assert capsys.readouterr().out == ""
+    # Nothing was filtered out, so the configuration is not to blame.
+    assert caplog.text == ""
+
+
+def test_battery_state_is_an_integer_field(
+    make_settings: SettingsFactory, make_reading: ReadingFactory
+) -> None:
+    influx = InfluxOutput(make_settings(INFLUX_DRY_RUN="true"))
+
+    line = influx.create_point(
+        make_reading(values={"temperature": 18.9, "battery_ok": 0})
+    ).to_line_protocol()
+
+    assert "battery_ok=0i,temperature=18.9 " in line
 
 
 def test_unknown_ignored_names_are_reported(

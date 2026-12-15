@@ -20,8 +20,6 @@ from .protocol import SensorPayload
 LOGGER = logging.getLogger("sws12500-sensors")
 
 
-STATION_MODEL = "SWS 12500"
-
 DEFAULT_SENSOR_NAMES: Mapping[str, str] = {
     OUTDOOR_SENSOR_ID: "Outdoor",
     INDOOR_SENSOR_ID: "Indoor",
@@ -37,14 +35,22 @@ FIELD_FORMATS: Mapping[str, Callable[[int | float], str]] = {
     "temperature": lambda value: f"{value:.2f} °C",
     "humidity": lambda value: f"{value} % RH",
     "dew_point": lambda value: f"dew point {value:.2f} °C",
+    "heat_index": lambda value: f"heat index {value:.2f} °C",
+    "wind_chill": lambda value: f"wind chill {value:.2f} °C",
+    "wbgt": lambda value: f"WBGT {value:.2f} °C",
     "pressure": lambda value: f"{value:.1f} hPa",
     "wind_speed": lambda value: f"wind {value:.2f} m/s",
     "wind_gust": lambda value: f"gust {value:.2f} m/s",
     "wind_direction": lambda value: f"direction {value}°",
     "rain_rate": lambda value: f"rain {value:.1f} mm/h",
+    "rain_hourly": lambda value: f"hourly rain {value:.1f} mm",
     "rain_daily": lambda value: f"daily rain {value:.1f} mm",
+    "rain_weekly": lambda value: f"weekly rain {value:.1f} mm",
+    "rain_monthly": lambda value: f"monthly rain {value:.1f} mm",
+    "rain_yearly": lambda value: f"yearly rain {value:.1f} mm",
     "solar_radiation": lambda value: f"solar {value:.1f} W/m²",
     "uv_index": lambda value: f"UV {value:.1f}",
+    "battery_ok": lambda value: "battery ok" if value else "battery low",
 }
 
 AVAILABLE_FIELDS = frozenset(FIELD_FORMATS)
@@ -102,13 +108,17 @@ class SensorReading:
 class SensorTracker:
     """Turn the per-sensor values of each upload into readings.
 
-    The station only reports sensors it currently receives. To make an
-    outage visible, the tracker remembers every sensor that has reported
-    values and returns an unreachable reading without values whenever such
-    a sensor is missing from a later upload.
+    A sensor is reachable when the upload says it is connected (WSLink) or,
+    when the upload does not say, when it carries at least one value of the
+    sensor (PWS/WU reports only the sensors the console receives).
+
+    To make an outage visible, the tracker remembers every sensor that has
+    been reachable and returns an unreachable reading whenever such a
+    sensor is disconnected or missing in a later upload. Sensors that were
+    never reachable, such as unused channels, are not listed at all.
 
     State is kept in memory only: after a restart a sensor is known again
-    once it reports its first values.
+    once it reports for the first time.
     """
 
     def __init__(self, settings: Settings) -> None:
@@ -126,8 +136,14 @@ class SensorTracker:
 
         for sensor_id in SENSOR_IDS:
             payload = by_sensor.get(sensor_id)
+            values = payload.values if payload is not None else {}
 
-            if payload is not None and payload.values:
+            if payload is not None and payload.connected is not None:
+                reachable = payload.connected
+            else:
+                reachable = bool(values)
+
+            if reachable:
                 if sensor_id not in self._known:
                     self._known.add(sensor_id)
                     LOGGER.info(
@@ -137,11 +153,14 @@ class SensorTracker:
                     )
 
                 readings.append(
-                    self._reading(sensor_id, True, payload.values, observed_at)
+                    self._reading(sensor_id, True, values, observed_at)
                 )
             elif sensor_id in self._known:
+                # Values sent for a disconnected sensor are shown for
+                # diagnostics; the reachability gate keeps them out of
+                # InfluxDB.
                 readings.append(
-                    self._reading(sensor_id, False, {}, observed_at)
+                    self._reading(sensor_id, False, values, observed_at)
                 )
 
         return readings
@@ -164,7 +183,7 @@ class SensorTracker:
         return SensorReading(
             sensor_id=sensor_id,
             name=self._name(sensor_id),
-            model=STATION_MODEL,
+            model=self._settings.station_model,
             room=self._settings.sensor_rooms.get(sensor_id),
             reachable=reachable,
             values=dict(values),

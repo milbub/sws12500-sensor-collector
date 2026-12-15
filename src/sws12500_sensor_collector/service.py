@@ -74,10 +74,13 @@ def log_configuration(
 ) -> None:
     """Log the effective application configuration."""
     LOGGER.info(
-        "Listening for station uploads on %s port %d",
+        "Listening for station uploads on %s port %d (%s)",
         settings.listen_host,
         server.port,
+        "HTTPS" if server.tls_enabled else "plain HTTP",
     )
+
+    LOGGER.info("Station model: %s", settings.station_model)
 
     for label, mapping in (
         ("names", settings.sensor_names),

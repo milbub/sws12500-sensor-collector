@@ -129,8 +129,11 @@ class TestSettings:
 
         assert settings.station_id == "test-station"
         assert settings.station_key == "test-key"
+        assert settings.station_model == "SWS 12500"
         assert settings.listen_host == "0.0.0.0"
         assert settings.listen_port == 80
+        assert settings.tls_cert_file == ""
+        assert settings.tls_key_file == ""
         assert settings.station_timeout_seconds == 300.0
         assert settings.sensor_names == {}
         assert settings.sensor_rooms == {}
@@ -151,6 +154,33 @@ class TestSettings:
         monkeypatch.setenv(name, " ")
 
         with pytest.raises(ValueError, match=f"{name} is empty"):
+            Settings.from_environment()
+
+    def test_station_model(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("STATION_MODEL", " SWS 16600 ")
+        assert Settings.from_environment().station_model == "SWS 16600"
+
+        monkeypatch.setenv("STATION_MODEL", " ")
+        with pytest.raises(ValueError, match="STATION_MODEL must not be empty"):
+            Settings.from_environment()
+
+    def test_tls_files(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("TLS_CERT_FILE", " /etc/ssl/collector.pem ")
+        settings = Settings.from_environment()
+
+        # The key may be stored in the certificate file.
+        assert settings.tls_cert_file == "/etc/ssl/collector.pem"
+        assert settings.tls_key_file == ""
+
+        monkeypatch.setenv("TLS_KEY_FILE", "/etc/ssl/collector.key")
+        assert Settings.from_environment().tls_key_file == "/etc/ssl/collector.key"
+
+    def test_tls_key_requires_a_certificate(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("TLS_KEY_FILE", "/etc/ssl/collector.key")
+
+        with pytest.raises(ValueError, match="TLS_CERT_FILE is empty"):
             Settings.from_environment()
 
     def test_listener(self, monkeypatch: pytest.MonkeyPatch) -> None:

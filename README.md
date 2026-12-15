@@ -3,7 +3,8 @@
 A small Python service that receives weather data pushed by a **Sencor
 SWS 12500** weather station (outdoor 7-in-1 sensor, the console's indoor
 sensor and up to seven additional thermo-hygro sensors), converts it to
-metric units and writes it to **InfluxDB 2.x**.
+metric units and writes it to **InfluxDB 2.x**. The **Sencor SWS 16600**
+is supported through the WSLink protocol.
 
 It is a sibling of
 [dirigera-sensor-collector](https://github.com/milbub/dirigera-sensor-collector)
@@ -13,13 +14,15 @@ data is captured is derived from
 
 ## Features
 
-- Listens for the uploads the station sends to a custom weather server
-  (PWS/WU protocol, firmware older than 3.0) – no cloud service and no
-  Home Assistant needed.
+- Listens for the uploads the station sends to a custom weather server –
+  no cloud service and no Home Assistant needed. Both station protocols
+  are accepted at the same time: PWS/WU (SWS 12500 with firmware older
+  than 3.0) and WSLink (SWS 16600, SWS 12500 with firmware 3.0 or newer).
+- Optional HTTPS for stations that refuse plain HTTP.
 - Checks the Station ID and Station key of every upload; other senders get
   `401`.
-- Converts everything to metric units with fixed rounding (see
-  [Unit conversion](#unit-conversion)).
+- Stores metric units with fixed rounding, whichever protocol the station
+  uses (see [Unit conversion](#unit-conversion)).
 - Prints a human-readable line per sensor to stdout (journald when running
   as a service).
 - Writes to InfluxDB with configurable measurement name and optional
@@ -37,8 +40,8 @@ data is captured is derived from
 ## Requirements
 
 - Python **3.10+** (uses `dataclass(slots=True)` and `X | Y` type syntax)
-- Sencor SWS 12500 with firmware older than 3.0, connected to the same
-  network as the collector (the station supports 2.4 GHz Wi-Fi only)
+- Sencor SWS 12500 or SWS 16600 connected to the same network as the
+  collector (the SWS 12500 supports 2.4 GHz Wi-Fi only)
 - A host with a fixed IP address and a free TCP port **80** (see
   [Why port 80](#why-port-80))
 - InfluxDB 2.x (optional – only when writing is enabled)
@@ -86,7 +89,20 @@ the next step.
 
 The station pushes its data; the collector never contacts the station.
 You tell the station where to send by entering the collector's address as
-a third weather server next to Weather Underground and Weathercloud.
+a custom weather server. How that is done depends on the firmware:
+
+| Station | Configured with | Protocol | Section |
+| --- | --- | --- | --- |
+| SWS 12500, firmware < 3.0 | built-in web page in AP mode | PWS/WU, plain HTTP | [below](#sws-12500-with-firmware-older-than-30) |
+| SWS 12500, firmware ≥ 3.0; SWS 16600 | WSLink app | WSLink, often HTTPS | [WSLink stations](#wslink-stations) |
+
+The collector accepts both protocols without any setting; the log shows
+which one the station uses.
+
+### SWS 12500 with firmware older than 3.0
+
+You enter the collector as a third weather server next to Weather
+Underground and Weathercloud.
 
 1. **Start the collector first** (see [Usage](#usage) or
    [Running as a systemd service](#running-as-a-systemd-service)) and note
@@ -125,15 +141,63 @@ a third weather server next to Weather Underground and Weathercloud.
    appear (see [Usage](#usage)). If they do not, see
    [Troubleshooting](#troubleshooting).
 
-The firmware version is shown at the bottom of the SETUP page. Version 3.0
-and newer use a different protocol (WSLink), which this collector does not
-receive yet.
+The firmware version is shown at the bottom of the SETUP page.
+
+### WSLink stations
+
+> WSLink support follows the parameter mapping of
+> [schizza/SWS-12500-custom-component](https://github.com/schizza/SWS-12500-custom-component)
+> and is covered by tests, but it has not been verified against a real
+> station yet.
+
+Stations set up with the WSLink app send to `/data/upload.php` and
+identify themselves with the same Station ID and Station key. In the
+custom server settings of the app enter the address of the collector host
+and the two values from `.env`. Unlike firmware 1.0, these stations accept
+a port, e.g. `192.168.1.50:8443`.
+
+Many of them only send over HTTPS. The collector then has to serve HTTPS
+itself; a self-signed certificate is normally enough:
+
+```bash
+sudo mkdir -p /etc/sws12500-sensor-collector
+```
+
+```bash
+sudo openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=sws12500-sensor-collector" -keyout /etc/sws12500-sensor-collector/key.pem -out /etc/sws12500-sensor-collector/cert.pem
+```
+
+The key must be readable by the service user and by nobody else (replace
+`sensors` with that user):
+
+```bash
+sudo chown sensors /etc/sws12500-sensor-collector/key.pem && sudo chmod 600 /etc/sws12500-sensor-collector/key.pem
+```
+
+Then set in `.env`:
+
+```ini
+TLS_CERT_FILE=/etc/sws12500-sensor-collector/cert.pem
+TLS_KEY_FILE=/etc/sws12500-sensor-collector/key.pem
+LISTEN_PORT=443
+STATION_MODEL=SWS 16600
+```
+
+With `TLS_CERT_FILE` set the listener speaks HTTPS only. Not sure which
+your station uses? Start the collector without TLS and watch the log: a
+station that insists on HTTPS produces `… connected with HTTPS, but the
+listener serves plain HTTP`.
+
+WSLink uploads carry more than PWS/WU ones: hourly to yearly rain totals,
+heat index, wind chill, WBGT, a low-battery flag per sensor, and a
+connection flag per sensor that the collector uses for
+[reachability](#reachability-and-recovery-hold).
 
 ### Why port 80
 
-The station connects to port 80. With firmware 1.0 a port cannot be
-chosen: when the URL field contains one (`192.168.1.50:8080`), the station
-sends nothing at all – a
+A station with firmware older than 3.0 connects to port 80. With firmware
+1.0 a port cannot be chosen: when the URL field contains one
+(`192.168.1.50:8080`), the station sends nothing at all – a
 [known firmware bug](https://github.com/schizza/SWS-12500-custom-component/blob/main/firmware_bug.md).
 That is why `LISTEN_PORT` defaults to `80` and the systemd unit grants the
 service the single capability needed to bind to it. If port 80 is already
@@ -153,6 +217,13 @@ curl "http://192.168.1.50/weatherstation/updateweatherstation.php?ID=my-station-
 The collector answers `OK` and prints an `Outdoor` and an `Indoor` line.
 A wrong ID or key gives `Unauthorized`.
 
+The same for WSLink, which uses metric values and other parameter names
+(add `-k` and `https://` when TLS is enabled):
+
+```bash
+curl "http://192.168.1.50/data/upload.php?wsid=my-station-id&wspw=my-station-key&t1cn=1&t1tem=11.3&t1hum=92&intem=22.4&inhum=44&rbar=1013.3"
+```
+
 ## Configuration
 
 All configuration is read from environment variables. For the systemd
@@ -164,8 +235,11 @@ lists every variable with its default.
 | --- | --- | --- |
 | `STATION_ID` | – (required) | Station ID the station must send |
 | `STATION_KEY` | – (required) | Station key the station must send |
+| `STATION_MODEL` | `SWS 12500` | Value of the `model` tag |
 | `LISTEN_HOST` | `0.0.0.0` | Address to listen on (`::` for IPv6) |
 | `LISTEN_PORT` | `80` | Port to listen on, 1–65535; see [Why port 80](#why-port-80) |
+| `TLS_CERT_FILE` | – | PEM certificate; enables HTTPS (see [WSLink stations](#wslink-stations)) |
+| `TLS_KEY_FILE` | – | PEM private key; may be omitted when the key is in `TLS_CERT_FILE` |
 | `STATION_TIMEOUT_SECONDS` | `300` | Warn when the station is silent for this long; `0` disables the watchdog |
 | `SENSOR_NAMES` | – | `name` tags as `sensor_id=value` pairs, e.g. `outdoor=Garden,ch1=Cellar` |
 | `SENSOR_ROOMS` | – | `room` tags, same format |
@@ -239,7 +313,7 @@ One point per sensor and upload:
 
 - **Measurement:** `INFLUX_MEASUREMENT`
 - **Tags:** `sensor_id` (`outdoor`, `indoor`, `ch1`…`ch7`), `name`,
-  `model` (`SWS 12500`), `room` (only when configured)
+  `model` (`STATION_MODEL`), `room` (only when configured)
 - **Fields:**
 
   | Sensor | Field | Type | Unit |
@@ -255,6 +329,11 @@ One point per sensor and upload:
   | `outdoor` | `solar_radiation` | float | W/m² |
   | `outdoor` | `uv_index` | float | – |
   | `indoor` | `pressure` | float | hPa |
+  | `outdoor` | `heat_index`, `wind_chill`, `wbgt` | float | °C |
+  | `outdoor` | `rain_hourly`, `rain_weekly`, `rain_monthly`, `rain_yearly` | float | mm |
+  | all | `battery_ok` | integer | 1 = normal, 0 = low |
+
+  The last three rows are sent by WSLink stations only.
 
 - **Timestamp:** UTC, taken when the upload was received
 
@@ -273,7 +352,7 @@ the sensor was offline or settling.
 
 ## Unit conversion
 
-The station sends imperial values. Every value is converted before it is
+PWS/WU uploads are imperial. Every value is converted before it is
 printed or written, so InfluxDB only ever contains metric values.
 
 | Station parameter | Sent as | Stored as | Conversion | Decimals |
@@ -297,14 +376,25 @@ printed or written, so InfluxDB only ever contains metric values.
 - The station reuses the Weather Underground soil parameters for its
   additional sensors: `soiltempf` / `soilmoisture` is channel 1,
   `soiltemp2f` / `soilmoisture2` channel 2, and so on up to channel 7.
+- WSLink uploads are already metric. They are stored without conversion,
+  only rounded to the same decimals, under the same field names – a
+  station can be switched from one protocol to the other without a break
+  in the series.
 
 ## Reachability and recovery hold
 
-The station only reports sensors it currently receives. Once a sensor has
-reported values, the collector treats an upload without any value of that
-sensor as an unreachable reading. Right after a sensor comes back its
-measurements may need time to settle. Each upload is therefore evaluated
-per sensor:
+A sensor can be out of range or out of battery while the station keeps
+uploading. The collector learns about it in one of two ways:
+
+- **PWS/WU:** the station only reports sensors it currently receives. Once
+  a sensor has reported values, an upload without any value of that sensor
+  is an unreachable reading.
+- **WSLink:** the station sends a connection flag per sensor. A flag of
+  `0` is an unreachable reading, even when the upload still contains the
+  last values of that sensor.
+
+Right after a sensor comes back its measurements may need time to settle.
+Each upload is therefore evaluated per sensor:
 
 1. **Unreachable reading** – the sensor is printed as `offline` and nothing
    is written for it.
@@ -322,8 +412,8 @@ but does not start a hold. Uploads that never arrive produce no readings,
 so a silent station neither counts towards nor interrupts a series of
 unreachable readings. Transitions are logged at `INFO` level.
 
-A sensor that has never reported since the service started is not listed
-at all, so unused channels produce no output. The state is kept in memory
+A sensor that has never been reachable since the service started is not
+listed at all, so unused channels produce no output. The state is kept in memory
 only; after a service restart all sensors start without a hold.
 
 ## Station watchdog
@@ -421,8 +511,11 @@ it is always safe.
 | Symptom | Cause and fix |
 | --- | --- |
 | `No data has been received from the station …` | The station does not reach the collector. Check the Wi-Fi icon on the console, the address in the third weather server section, the firewall (`sudo ufw allow 80/tcp`) and that the collector listens on port 80. Verify the collector itself with [`curl`](#testing-without-the-station) from another machine. |
-| `Rejected PWS/WU upload from …` | The station sends a different Station ID or key than `STATION_ID` / `STATION_KEY`. Enter them again in AP mode (together with all other fields). |
-| `Ignoring request for unknown path …` | Something other than the station called the collector, or the station uses another protocol (firmware 3.0 and newer). |
+| `Rejected PWS/WU upload from …` or `Rejected WSLink upload from …` | The station sends a different Station ID or key than `STATION_ID` / `STATION_KEY`. Enter them again in the station (in AP mode together with all other fields). |
+| `Ignoring request for unknown path …` | Something other than the station called the collector. The station only uses `/weatherstation/updateweatherstation.php` and `/data/upload.php`. |
+| `… connected with HTTPS, but the listener serves plain HTTP` | The station requires HTTPS. Set `TLS_CERT_FILE` and `TLS_KEY_FILE`, see [WSLink stations](#wslink-stations). |
+| `… connected with plain HTTP, but the listener serves HTTPS` | The station does not use HTTPS. Remove `TLS_CERT_FILE` and `TLS_KEY_FILE`. |
+| `Cannot load the TLS certificate …` | The files do not exist, are not PEM, or the service user cannot read them. |
 | `Cannot listen on 0.0.0.0:80: … Permission denied` | Run it through the systemd service, or use a port ≥ 1024 for a foreground test. |
 | `Cannot listen on 0.0.0.0:80: … Address already in use` | Another program uses the port: `sudo ss -ltnp 'sport = :80'`. See [Why port 80](#why-port-80). |
 | `The … upload from … contained no sensor values` | The station authenticated but sent no known measurement. Set `LOG_LEVEL=DEBUG` to see the upload as received. |
@@ -449,7 +542,7 @@ with all its parameters. The Station ID and key are replaced by
 │   ├── sensors.py           per-sensor readings and output lines
 │   ├── reachability.py      offline filtering and recovery hold
 │   ├── influx.py            InfluxDB points, writes and dry-run
-│   ├── server.py            HTTP listener
+│   ├── server.py            HTTP(S) listener
 │   ├── watchdog.py          station timeout detection
 │   └── service.py           main loop and entry point
 └── tests/                   pytest suite, one module per source module

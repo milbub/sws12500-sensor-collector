@@ -3,19 +3,34 @@
 from __future__ import annotations
 
 import logging
+import shutil
 import socket
+import subprocess
 import threading
 import time
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Iterator
+from urllib.parse import urlencode
 
 import pytest
 
 from conftest import SettingsFactory
-from fakes import STATION_ID, STATION_KEY, pws_params, pws_target, send_to
+from fakes import (
+    FORM_HEADERS,
+    STATION_ID,
+    STATION_KEY,
+    pws_params,
+    pws_target,
+    send_to,
+    wslink_params,
+    wslink_target,
+)
 from sws12500_sensor_collector import server as server_module
-from sws12500_sensor_collector.protocol import PWS_PATH, Protocol
+from sws12500_sensor_collector.protocol import PWS_PATH, WSLINK_PATH, Protocol
 from sws12500_sensor_collector.server import (
+    MAX_BODY_BYTES,
     StationRequestHandler,
     StationServer,
     create_server,
@@ -25,21 +40,27 @@ from sws12500_sensor_collector.server import (
 
 
 def raw_exchange(station_server: StationServer, payload: bytes) -> bytes:
-    """Send raw bytes to the listener and return everything it answers."""
+    """Send raw bytes to the listener and return everything it answers.
+
+    The listener has always finished with the connection when this returns
+    or raises, so its log records and queue can be inspected right away.
+    """
     thread = threading.Thread(target=station_server.handle_request, daemon=True)
     thread.start()
+    chunks: list[bytes] = []
 
-    with socket.create_connection(("127.0.0.1", station_server.port), timeout=5) as sock:
-        if payload:
-            sock.sendall(payload)
+    try:
+        with socket.create_connection(
+            ("127.0.0.1", station_server.port), timeout=5
+        ) as sock:
+            if payload:
+                sock.sendall(payload)
 
-        chunks: list[bytes] = []
-
-        while chunk := sock.recv(4096):
-            chunks.append(chunk)
-
-    thread.join(timeout=5)
-    assert not thread.is_alive()
+            while chunk := sock.recv(4096):
+                chunks.append(chunk)
+    finally:
+        thread.join(timeout=5)
+        assert not thread.is_alive()
 
     return b"".join(chunks)
 
@@ -303,3 +324,317 @@ class TestCreateServer:
             assert station_server.address_family == socket.AF_INET6
         finally:
             station_server.server_close()
+
+
+class TestWslinkUploads:
+    def test_get(self, server: StationServer) -> None:
+        status, body, _ = send_to(server, wslink_target())
+
+        assert (status, body) == (200, "OK")
+        (upload,) = server.take_uploads()
+        assert upload.protocol is Protocol.WSLINK
+        assert upload.params == wslink_params()
+
+    def test_post_with_form_body(self, server: StationServer) -> None:
+        status, body, _ = send_to(
+            server,
+            WSLINK_PATH,
+            method="POST",
+            body=urlencode(wslink_params()),
+            headers=FORM_HEADERS,
+        )
+
+        assert (status, body) == (200, "OK")
+        (upload,) = server.take_uploads()
+        assert upload.protocol is Protocol.WSLINK
+        assert upload.params == wslink_params()
+
+    def test_post_merges_query_and_body_and_the_body_wins(
+        self, server: StationServer
+    ) -> None:
+        query = urlencode({"wsid": STATION_ID, "wspw": "stale", "t1tem": "1.0"})
+        body = urlencode({"wspw": STATION_KEY, "t1tem": "11.3", "t1hum": "92"})
+
+        status, _, _ = send_to(
+            server,
+            f"{WSLINK_PATH}?{query}",
+            method="POST",
+            body=body,
+            headers=FORM_HEADERS,
+        )
+
+        assert status == 200
+        (upload,) = server.take_uploads()
+        assert upload.params == {
+            "wsid": STATION_ID,
+            "wspw": STATION_KEY,
+            "t1tem": "11.3",
+            "t1hum": "92",
+        }
+
+    def test_post_to_the_pws_path_is_accepted_too(self, server: StationServer) -> None:
+        status, _, _ = send_to(
+            server,
+            PWS_PATH,
+            method="POST",
+            body=urlencode(pws_params()),
+            headers=FORM_HEADERS,
+        )
+
+        assert status == 200
+        assert server.take_uploads()[0].protocol is Protocol.PWS
+
+    @pytest.mark.parametrize("overrides", [{"wspw": "wrong"}, {"wsid": None}])
+    def test_wrong_credentials(
+        self,
+        server: StationServer,
+        overrides: dict[str, str | None],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        with caplog.at_level(logging.WARNING, logger="sws12500-sensors"):
+            status, _, _ = send_to(
+                server,
+                WSLINK_PATH,
+                method="POST",
+                body=urlencode(wslink_params(**overrides)),
+                headers=FORM_HEADERS,
+            )
+
+        assert status == 401
+        assert server.take_uploads() == []
+        assert "Rejected WSLink upload from 127.0.0.1" in caplog.text
+
+    def test_credentials_of_the_other_protocol_are_rejected(
+        self, server: StationServer
+    ) -> None:
+        target = f"{WSLINK_PATH}?{urlencode(pws_params())}"
+
+        status, _, _ = send_to(server, target)
+
+        assert status == 401
+
+    def test_post_without_content_length(self, server: StationServer) -> None:
+        request = f"POST {WSLINK_PATH} HTTP/1.1\r\nHost: x\r\n\r\n".encode()
+
+        answer = raw_exchange(server, request)
+
+        assert answer.startswith(b"HTTP/1.0 411 ")
+        assert server.take_uploads() == []
+
+    def test_post_with_invalid_content_length(self, server: StationServer) -> None:
+        request = (
+            f"POST {WSLINK_PATH} HTTP/1.1\r\nHost: x\r\n"
+            "Content-Length: -5\r\n\r\n"
+        ).encode()
+
+        assert raw_exchange(server, request).startswith(b"HTTP/1.0 411 ")
+
+    def test_oversized_body_is_rejected_without_reading_it(
+        self, server: StationServer, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        request = (
+            f"POST {WSLINK_PATH} HTTP/1.1\r\nHost: x\r\n"
+            f"Content-Length: {MAX_BODY_BYTES + 1}\r\n\r\n"
+        ).encode()
+
+        with caplog.at_level(logging.WARNING, logger="sws12500-sensors"):
+            answer = raw_exchange(server, request)
+
+        assert answer.startswith(b"HTTP/1.0 413 ")
+        assert server.take_uploads() == []
+        assert "byte body" in caplog.text
+
+    def test_body_at_the_size_limit_is_read(self, server: StationServer) -> None:
+        padding = "x" * (MAX_BODY_BYTES - len(urlencode(wslink_params())) - 5)
+        body = urlencode(wslink_params()) + "&pad=" + padding
+        assert len(body) == MAX_BODY_BYTES
+
+        status, _, _ = send_to(
+            server, WSLINK_PATH, method="POST", body=body, headers=FORM_HEADERS
+        )
+
+        assert status == 200
+
+    def test_incomplete_body_is_dropped_after_the_timeout(
+        self, server: StationServer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(StationRequestHandler, "timeout", 0.2)
+        request = (
+            f"POST {WSLINK_PATH} HTTP/1.1\r\nHost: x\r\n"
+            "Content-Length: 100\r\n\r\nwsid=only-a-part"
+        ).encode()
+        started = time.monotonic()
+
+        raw_exchange(server, request)
+
+        assert time.monotonic() - started < 3
+        assert server.take_uploads() == []
+
+    def test_body_credentials_never_reach_the_log(
+        self, server: StationServer, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.DEBUG, logger="sws12500-sensors"):
+            send_to(
+                server,
+                WSLINK_PATH,
+                method="POST",
+                body=urlencode(wslink_params()),
+                headers=FORM_HEADERS,
+            )
+
+        assert f"POST {WSLINK_PATH} from 127.0.0.1 -> 200" in caplog.text
+        assert STATION_ID not in caplog.text
+        assert STATION_KEY not in caplog.text
+
+
+@pytest.fixture(scope="module")
+def certificate(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+    """Self-signed certificate and key, like the ones the README describes."""
+    openssl = shutil.which("openssl")
+
+    if openssl is None:
+        pytest.skip("openssl is not available")
+
+    directory = tmp_path_factory.mktemp("tls")
+    cert = directory / "cert.pem"
+    key = directory / "key.pem"
+
+    subprocess.run(
+        [
+            openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+            "-keyout", str(key), "-out", str(cert),
+            "-days", "2", "-subj", "/CN=sws12500-sensor-collector",
+        ],
+        check=True,
+        capture_output=True,
+        timeout=60,
+    )
+
+    return cert, key
+
+
+@pytest.fixture
+def tls_server(
+    make_settings: SettingsFactory, certificate: tuple[Path, Path]
+) -> Iterator[StationServer]:
+    cert, key = certificate
+    station_server = StationServer(
+        make_settings(TLS_CERT_FILE=str(cert), TLS_KEY_FILE=str(key))
+    )
+
+    yield station_server
+
+    station_server.server_close()
+
+
+class TestTls:
+    def test_plain_listener_reports_no_tls(self, server: StationServer) -> None:
+        assert server.tls_enabled is False
+
+    def test_upload_over_https(self, tls_server: StationServer) -> None:
+        assert tls_server.tls_enabled is True
+
+        status, body, _ = send_to(
+            tls_server,
+            WSLINK_PATH,
+            method="POST",
+            body=urlencode(wslink_params()),
+            headers=FORM_HEADERS,
+            tls=True,
+        )
+
+        assert (status, body) == (200, "OK")
+        assert tls_server.take_uploads()[0].protocol is Protocol.WSLINK
+
+    def test_certificate_and_key_in_one_file(
+        self,
+        make_settings: SettingsFactory,
+        certificate: tuple[Path, Path],
+        tmp_path: Path,
+    ) -> None:
+        cert, key = certificate
+        combined = tmp_path / "combined.pem"
+        combined.write_text(key.read_text() + cert.read_text())
+        station_server = StationServer(make_settings(TLS_CERT_FILE=str(combined)))
+
+        try:
+            status, _, _ = send_to(station_server, wslink_target(), tls=True)
+        finally:
+            station_server.server_close()
+
+        assert status == 200
+
+    def test_plain_http_client_is_dropped_and_the_listener_survives(
+        self, tls_server: StationServer, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        request = f"GET {wslink_target()} HTTP/1.1\r\nHost: x\r\n\r\n".encode()
+
+        with caplog.at_level(logging.DEBUG, logger="sws12500-sensors"):
+            try:
+                answer = raw_exchange(tls_server, request)
+            except ConnectionError:
+                answer = b""
+
+        assert b"200" not in answer
+        assert tls_server.take_uploads() == []
+        assert (
+            "127.0.0.1 connected with plain HTTP, but the listener serves HTTPS"
+        ) in caplog.text
+        assert STATION_KEY not in caplog.text
+
+        status, _, _ = send_to(tls_server, wslink_target(), tls=True)
+        assert status == 200
+
+    def test_silent_client_cannot_block_the_handshake(
+        self,
+        tls_server: StationServer,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        monkeypatch.setattr(server_module, "REQUEST_TIMEOUT_SECONDS", 0.2)
+        started = time.monotonic()
+
+        with caplog.at_level(logging.DEBUG, logger="sws12500-sensors"):
+            try:
+                raw_exchange(tls_server, b"")
+            except ConnectionError:
+                pass
+
+        assert time.monotonic() - started < 3
+        assert "TLS handshake with 127.0.0.1 failed" in caplog.text
+
+        status, _, _ = send_to(tls_server, wslink_target(), tls=True)
+        assert status == 200
+
+    def test_https_client_on_the_plain_listener_is_reported(
+        self, server: StationServer, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.WARNING, logger="sws12500-sensors"):
+            with pytest.raises((OSError, AssertionError)):
+                send_to(server, wslink_target(), tls=True)
+
+        assert (
+            "127.0.0.1 connected with HTTPS, but the listener serves plain HTTP"
+        ) in caplog.text
+        assert "TLS_CERT_FILE" in caplog.text
+        assert server.take_uploads() == []
+
+        status, _, _ = send_to(server, wslink_target())
+        assert status == 200
+
+    def test_missing_certificate_is_a_configuration_error(
+        self, make_settings: SettingsFactory, tmp_path: Path
+    ) -> None:
+        settings = make_settings(TLS_CERT_FILE=str(tmp_path / "missing.pem"))
+
+        with pytest.raises(RuntimeError, match="Cannot load the TLS certificate"):
+            create_server(settings)
+
+    def test_invalid_certificate_is_a_configuration_error(
+        self, make_settings: SettingsFactory, tmp_path: Path
+    ) -> None:
+        broken = tmp_path / "broken.pem"
+        broken.write_text("this is not a certificate")
+
+        with pytest.raises(RuntimeError, match="TLS_CERT_FILE"):
+            create_server(make_settings(TLS_CERT_FILE=str(broken)))

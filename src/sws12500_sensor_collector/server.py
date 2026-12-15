@@ -1,4 +1,4 @@
-"""HTTP listener that receives and authenticates station uploads.
+"""HTTP(S) listener that receives and authenticates station uploads.
 
 The listener only answers the station and queues authenticated uploads;
 parsing and output happen in the service loop after the connection is
@@ -11,6 +11,7 @@ import logging
 import re
 import socket
 import socketserver
+import ssl
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from http import HTTPStatus
@@ -19,7 +20,7 @@ from typing import Any, Mapping
 from urllib.parse import parse_qsl, urlsplit
 
 from .config import Settings
-from .protocol import PWS_PATH, Protocol, credentials_match
+from .protocol import PWS_PATH, WSLINK_PATH, Protocol, credentials_match
 
 
 LOGGER = logging.getLogger("sws12500-sensors")
@@ -33,8 +34,13 @@ REQUEST_TIMEOUT_SECONDS = 10.0
 # the service loop.
 ACCEPT_TIMEOUT_SECONDS = 1.0
 
+# Largest request body accepted from a station; real uploads are well
+# below one kilobyte.
+MAX_BODY_BYTES = 64 * 1024
+
 ROUTES: Mapping[str, Protocol] = {
     PWS_PATH: Protocol.PWS,
+    WSLINK_PATH: Protocol.WSLINK,
 }
 
 _QUERY_PATTERN = re.compile(r"\?[^\s'\"]*")
@@ -84,8 +90,43 @@ class StationRequestHandler(BaseHTTPRequestHandler):
     sys_version = ""
     timeout = REQUEST_TIMEOUT_SECONDS
 
+    def handle(self) -> None:
+        """Serve the connection unless the client speaks the wrong protocol.
+
+        A station that insists on HTTPS would otherwise only show up as an
+        unreadable request in the debug log, so an HTTPS client on the
+        plain HTTP listener gets a warning that says what to configure.
+        """
+        if not self.server.tls_enabled:
+            try:
+                first_bytes = self.connection.recv(2, socket.MSG_PEEK)
+            except OSError:
+                # Nothing arrived within the request timeout.
+                return
+
+            # Every TLS connection starts with a handshake record (0x16)
+            # of protocol version 3.x; no HTTP method starts like that.
+            if first_bytes == b"\x16\x03":
+                LOGGER.warning(
+                    "%s connected with HTTPS, but the listener serves plain "
+                    "HTTP. If this is the weather station, set "
+                    "TLS_CERT_FILE and TLS_KEY_FILE.",
+                    self.client_address[0],
+                )
+                return
+
+        super().handle()
+
     def do_GET(self) -> None:  # noqa: N802 - name required by http.server
         """Handle an upload sent as query parameters."""
+        self._handle_upload(read_body=False)
+
+    def do_POST(self) -> None:  # noqa: N802 - name required by http.server
+        """Handle an upload sent as a form body, as some stations do."""
+        self._handle_upload(read_body=True)
+
+    def _handle_upload(self, read_body: bool) -> None:
+        """Route, authenticate and queue one upload."""
         url = urlsplit(self.path)
         path = _REPEATED_SLASHES.sub("/", url.path)
         protocol = ROUTES.get(path)
@@ -101,6 +142,17 @@ class StationRequestHandler(BaseHTTPRequestHandler):
             return
 
         params = parse_parameters(url.query)
+
+        if read_body:
+            body = self._read_body()
+
+            if body is None:
+                return
+
+            # Parameters may be split between the query string and the
+            # body; the body wins when a name is in both.
+            params.update(parse_parameters(body))
+
         settings = self.server.settings
 
         if not credentials_match(
@@ -127,6 +179,31 @@ class StationRequestHandler(BaseHTTPRequestHandler):
             )
         )
         self._respond(HTTPStatus.OK, "OK")
+
+    def _read_body(self) -> str | None:
+        """Read a form body; answer the request and return ``None`` on error."""
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            length = -1
+
+        if length < 0:
+            self._respond(HTTPStatus.LENGTH_REQUIRED, "Length Required")
+            return None
+
+        if length > MAX_BODY_BYTES:
+            LOGGER.warning(
+                "Rejected a request from %s with a %d byte body",
+                self.client_address[0],
+                length,
+            )
+            self._respond(
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                "Payload Too Large",
+            )
+            return None
+
+        return self.rfile.read(length).decode("utf-8", errors="replace")
 
     def _respond(self, status: HTTPStatus, text: str) -> None:
         """Send a short plain-text response and close the connection."""
@@ -176,6 +253,7 @@ class StationServer(HTTPServer):
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.uploads: list[Upload] = []
+        self._tls_context = create_tls_context(settings)
 
         if ":" in settings.listen_host:
             self.address_family = socket.AF_INET6
@@ -192,10 +270,53 @@ class StationServer(HTTPServer):
         self.server_name = str(host)
         self.server_port = port
 
+    def get_request(self) -> tuple[socket.socket, Any]:
+        """Accept a connection and, with TLS enabled, do the handshake.
+
+        The handshake runs under the request timeout, so a client that
+        connects and stays silent cannot block the single-threaded service.
+        A failed handshake raises ``OSError``, which makes
+        ``handle_request`` drop the connection.
+        """
+        connection, client_address = self.socket.accept()
+
+        if self._tls_context is None:
+            return connection, client_address
+
+        try:
+            connection.settimeout(REQUEST_TIMEOUT_SECONDS)
+
+            return (
+                self._tls_context.wrap_socket(connection, server_side=True),
+                client_address,
+            )
+        except OSError as exc:
+            if getattr(exc, "reason", None) == "HTTP_REQUEST":
+                LOGGER.warning(
+                    "%s connected with plain HTTP, but the listener serves "
+                    "HTTPS. If this is the weather station, remove "
+                    "TLS_CERT_FILE and TLS_KEY_FILE.",
+                    client_address[0],
+                )
+            else:
+                LOGGER.debug(
+                    "TLS handshake with %s failed: %s",
+                    client_address[0],
+                    exc,
+                )
+
+            connection.close()
+            raise
+
     @property
     def port(self) -> int:
         """Return the port the server is actually bound to."""
         return self.server_port
+
+    @property
+    def tls_enabled(self) -> bool:
+        """Return whether the listener speaks HTTPS."""
+        return self._tls_context is not None
 
     def take_uploads(self) -> list[Upload]:
         """Return and forget the uploads received so far."""
@@ -210,6 +331,28 @@ class StationServer(HTTPServer):
             "Unhandled error while handling a request from %s",
             client_address[0] if client_address else "unknown client",
         )
+
+
+def create_tls_context(settings: Settings) -> ssl.SSLContext | None:
+    """Return a server TLS context, or ``None`` when TLS is not configured."""
+    if not settings.tls_cert_file:
+        return None
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+
+    try:
+        context.load_cert_chain(
+            certfile=settings.tls_cert_file,
+            keyfile=settings.tls_key_file or None,
+        )
+    except (OSError, ssl.SSLError) as exc:
+        raise RuntimeError(
+            "Cannot load the TLS certificate from TLS_CERT_FILE "
+            f"({settings.tls_cert_file}) and TLS_KEY_FILE "
+            f"({settings.tls_key_file or 'not set'}): {exc}"
+        ) from exc
+
+    return context
 
 
 def create_server(settings: Settings) -> StationServer:
