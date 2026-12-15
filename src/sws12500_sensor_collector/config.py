@@ -11,9 +11,9 @@ from typing import Mapping
 LOGGER = logging.getLogger("sws12500-sensors")
 
 
-# Sensor IDs used as the ``sensor_id`` tag and as keys of SENSOR_NAMES and
-# SENSOR_ROOMS. The station console supports up to seven additional
-# thermo-hygro sensors, one per channel.
+# Sensor IDs used as the ``sensor_id`` tag and as keys of SENSOR_NAMES.
+# The station console supports up to seven additional thermo-hygro
+# sensors, one per channel.
 OUTDOOR_SENSOR_ID = "outdoor"
 INDOOR_SENSOR_ID = "indoor"
 CHANNEL_COUNT = 7
@@ -130,13 +130,16 @@ class Settings:
     station_id: str
     station_key: str
     station_model: str
+
+    # Where the station stands; empty when not configured.
+    station_locality: str
+
     listen_host: str
     listen_port: int
     tls_cert_file: str
     tls_key_file: str
     station_timeout_seconds: float
     sensor_names: Mapping[str, str]
-    sensor_rooms: Mapping[str, str]
 
     influx_enabled: bool
     influx_dry_run: bool
@@ -180,6 +183,10 @@ class Settings:
                 "STATION_MODEL",
                 "SWS 12500",
             ).strip(),
+            station_locality=os.getenv(
+                "STATION_LOCALITY",
+                "",
+            ).strip(),
             listen_host=os.getenv(
                 "LISTEN_HOST",
                 "0.0.0.0",
@@ -201,7 +208,6 @@ class Settings:
                 default=300.0,
             ),
             sensor_names=env_sensor_map("SENSOR_NAMES"),
-            sensor_rooms=env_sensor_map("SENSOR_ROOMS"),
             influx_enabled=effective_influx_enabled,
             influx_dry_run=influx_dry_run,
             influx_url=os.getenv(

@@ -23,7 +23,7 @@ def reading(**overrides: object) -> SensorReading:
         "sensor_id": "outdoor",
         "name": "Outdoor",
         "model": "SWS 12500",
-        "room": None,
+        "locality": None,
         "reachable": True,
         "values": {"temperature": 11.28, "humidity": 92},
         "observed_at": NOW,
@@ -98,10 +98,10 @@ class TestSensorReading:
             "Channel 1 [ch1, online]: 18.89 °C, 51 % RH"
         )
 
-    def test_display_line_with_room(self) -> None:
-        line = reading(sensor_id="ch1", name="Cellar", room="Basement").display_line()
+    def test_display_line_does_not_repeat_the_locality(self) -> None:
+        line = reading(sensor_id="ch1", name="Cellar", locality="Home").display_line()
 
-        assert line == "Cellar [ch1, online, room=Basement]: 11.28 °C, 92 % RH"
+        assert line == "Cellar [ch1, online]: 11.28 °C, 92 % RH"
 
     def test_display_line_offline_without_values(self) -> None:
         line = reading(reachable=False, values={}).display_line()
@@ -131,7 +131,7 @@ class TestSensorTracker:
         readings = tracker.readings(parse_pws(pws_params()), NOW)
 
         assert {item.model for item in readings} == {"SWS 16600"}
-        assert all(item.room is None for item in readings)
+        assert all(item.locality is None for item in readings)
         assert all(item.observed_at == NOW for item in readings)
         assert readings[1].values == {
             "temperature": 22.39,
@@ -139,19 +139,34 @@ class TestSensorTracker:
             "pressure": 1013.3,
         }
 
-    def test_configured_names_and_rooms(self, make_settings: SettingsFactory) -> None:
+    def test_configured_names(self, make_settings: SettingsFactory) -> None:
         tracker = SensorTracker(
-            make_settings(
-                SENSOR_NAMES="outdoor=Garden,ch1=Cellar",
-                SENSOR_ROOMS="indoor=Living room,ch1=Basement",
-            )
+            make_settings(SENSOR_NAMES="outdoor=Garden,ch1=Cellar")
         )
 
         outdoor, indoor, channel = tracker.readings(parse_pws(pws_params()), NOW)
 
-        assert (outdoor.name, outdoor.room) == ("Garden", None)
-        assert (indoor.name, indoor.room) == ("Indoor", "Living room")
-        assert (channel.name, channel.room) == ("Cellar", "Basement")
+        assert (outdoor.name, indoor.name, channel.name) == (
+            "Garden",
+            "Indoor",
+            "Cellar",
+        )
+
+    def test_locality_applies_to_every_sensor(
+        self, make_settings: SettingsFactory
+    ) -> None:
+        tracker = SensorTracker(make_settings(STATION_LOCALITY="Summer house"))
+
+        readings = tracker.readings(parse_pws(pws_params()), NOW)
+        offline = tracker.readings(
+            parse_pws(pws_params(soiltempf="", soilmoisture="")), NOW
+        )
+
+        assert len(readings) == 3
+        assert {item.locality for item in readings} == {"Summer house"}
+        # Unreachable readings carry it too.
+        assert {item.locality for item in offline} == {"Summer house"}
+        assert [item.reachable for item in offline] == [True, True, False]
 
     def test_missing_sensor_becomes_unreachable(
         self, make_settings: SettingsFactory

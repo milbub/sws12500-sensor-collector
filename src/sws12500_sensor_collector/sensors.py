@@ -63,7 +63,11 @@ class SensorReading:
     sensor_id: str
     name: str
     model: str | None
-    room: str | None
+
+    # Where the station stands; the same for every sensor of one collector
+    # and ``None`` when not configured.
+    locality: str | None
+
     reachable: bool
 
     # Metric values keyed by InfluxDB field name; only measured values are
@@ -96,11 +100,10 @@ class SensorReading:
             values.append("no measurements available")
 
         status = "online" if self.reachable else "offline"
-        location = f", room={self.room}" if self.room else ""
 
         return (
             f"{self.name} "
-            f"[{self.sensor_id}, {status}{location}]: "
+            f"[{self.sensor_id}, {status}]: "
             + ", ".join(values)
         )
 
@@ -179,12 +182,12 @@ class SensorTracker:
         values: Mapping[str, int | float],
         observed_at: datetime,
     ) -> SensorReading:
-        """Create a reading with the configured name and room."""
+        """Create a reading with the configured name, model and locality."""
         return SensorReading(
             sensor_id=sensor_id,
             name=self._name(sensor_id),
             model=self._settings.station_model,
-            room=self._settings.sensor_rooms.get(sensor_id),
+            locality=self._settings.station_locality or None,
             reachable=reachable,
             values=dict(values),
             observed_at=observed_at,

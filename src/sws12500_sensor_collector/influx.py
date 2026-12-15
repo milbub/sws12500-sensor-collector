@@ -22,7 +22,7 @@ class InfluxOutput:
             "sensor_id",
             "name",
             "model",
-            "room",
+            "locality",
         }
     )
 
@@ -134,7 +134,7 @@ class InfluxOutput:
             "sensor_id": reading.sensor_id,
             "name": reading.name,
             "model": reading.model,
-            "room": reading.room,
+            "locality": reading.locality,
         }
 
         point = self._point_class(

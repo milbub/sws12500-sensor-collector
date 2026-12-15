@@ -95,8 +95,11 @@ Measurement `weather_station` (configurable), one point per sensor and
 upload.
 
 - **Tags:** `sensor_id` (`outdoor`, `indoor`, `ch1`…`ch7`), `name`,
-  `model`, `room` – the same tag set as dirigera-sensor-collector.
-  `model` comes from `STATION_MODEL`.
+  `model`, `locality`. `model` comes from `STATION_MODEL`; `locality`
+  comes from `STATION_LOCALITY`, is the same on every point of one
+  collector and is left out when not configured. It replaces the
+  per-sensor `room` tag of dirigera-sensor-collector, so that several
+  stations can share a bucket.
 - **Fields:**
   - `outdoor` (7-in-1 sensor): `temperature` (°C), `humidity` (%),
     `dew_point` (°C), `wind_speed` (m/s), `wind_gust` (m/s),
@@ -126,12 +129,12 @@ Environment variables only, as in dirigera-sensor-collector.
 | `STATION_ID` | – (required) | Station ID the station must send |
 | `STATION_KEY` | – (required) | Station key the station must send |
 | `STATION_MODEL` | `SWS 12500` | Value of the `model` tag |
+| `STATION_LOCALITY` | – | Optional `locality` tag on every point |
 | `LISTEN_HOST` | `0.0.0.0` | Address to listen on |
 | `LISTEN_PORT` | `80` | Port to listen on |
 | `TLS_CERT_FILE`, `TLS_KEY_FILE` | – | Serve HTTPS instead of HTTP |
 | `STATION_TIMEOUT_SECONDS` | `300` | Watchdog; `0` disables it |
 | `SENSOR_NAMES` | – | Optional `name` tags, e.g. `outdoor=Garden,ch1=Cellar` |
-| `SENSOR_ROOMS` | – | Optional `room` tags, same format |
 | `LOG_LEVEL` | `INFO` | Unchanged |
 | `INFLUX_ENABLED`, `INFLUX_DRY_RUN`, `INFLUX_URL`, `INFLUX_TOKEN`, `INFLUX_ORG`, `INFLUX_BUCKET` | unchanged | Same meaning and defaults |
 | `INFLUX_MEASUREMENT` | `weather_station` | Only the default differs |

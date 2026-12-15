@@ -82,7 +82,7 @@ def make_reading() -> Callable[..., SensorReading]:
             "sensor_id": "ch1",
             "name": "Channel 1",
             "model": "SWS 12500",
-            "room": None,
+            "locality": None,
             "reachable": True,
             "values": {"temperature": 21.5, "humidity": 45},
             "observed_at": datetime(2026, 1, 1, tzinfo=timezone.utc),

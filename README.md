@@ -27,6 +27,7 @@ data is captured is derived from
   as a service).
 - Writes to InfluxDB with configurable measurement name and optional
   filtering of fields and tags; a dry-run mode prints line protocol instead.
+- An optional `locality` tag keeps several stations apart in one bucket.
 - Skips sensors that stopped reporting and, after a longer outage, holds
   writes for a recovery interval so unsettled values never reach InfluxDB
   (see [Reachability and recovery hold](#reachability-and-recovery-hold)).
@@ -236,13 +237,13 @@ lists every variable with its default.
 | `STATION_ID` | – (required) | Station ID the station must send |
 | `STATION_KEY` | – (required) | Station key the station must send |
 | `STATION_MODEL` | `SWS 12500` | Value of the `model` tag |
+| `STATION_LOCALITY` | – | Value of the `locality` tag on every point, e.g. `Home`; see [Several stations](#several-stations) |
 | `LISTEN_HOST` | `0.0.0.0` | Address to listen on (`::` for IPv6) |
 | `LISTEN_PORT` | `80` | Port to listen on, 1–65535; see [Why port 80](#why-port-80) |
 | `TLS_CERT_FILE` | – | PEM certificate; enables HTTPS (see [WSLink stations](#wslink-stations)) |
 | `TLS_KEY_FILE` | – | PEM private key; may be omitted when the key is in `TLS_CERT_FILE` |
 | `STATION_TIMEOUT_SECONDS` | `300` | Warn when the station is silent for this long; `0` disables the watchdog |
 | `SENSOR_NAMES` | – | `name` tags as `sensor_id=value` pairs, e.g. `outdoor=Garden,ch1=Cellar` |
-| `SENSOR_ROOMS` | – | `room` tags, same format |
 | `LOG_LEVEL` | `INFO` | Python log level (`DEBUG` shows every upload as received) |
 | `INFLUX_ENABLED` | `false` | Write points to InfluxDB |
 | `INFLUX_DRY_RUN` | `false` | Print line protocol, never connect; overrides `INFLUX_ENABLED` |
@@ -261,16 +262,16 @@ Boolean variables accept `true/false`, `1/0`, `yes/no`, `on/off`.
 Sensor IDs are fixed: `outdoor` (7-in-1 sensor), `indoor` (console) and
 `ch1`…`ch7` (additional sensors by channel). Without `SENSOR_NAMES` the
 sensors are named `Outdoor`, `Indoor` and `Channel 1`…`Channel 7`. Names
-and rooms may contain spaces but not commas.
+may contain spaces but not commas.
 
 Example `.env` with InfluxDB enabled:
 
 ```ini
 STATION_ID=replace-me
 STATION_KEY=replace-me
+STATION_LOCALITY=Home
 
 SENSOR_NAMES=outdoor=Garden,indoor=Living room,ch1=Cellar
-SENSOR_ROOMS=indoor=Living room,ch1=Cellar
 
 INFLUX_ENABLED=true
 INFLUX_URL=http://localhost:8086
@@ -294,8 +295,8 @@ Example output:
 
 ```text
 Garden [outdoor, online]: 11.28 °C, 92 % RH, dew point 10.06 °C, wind 2.10 m/s, gust 4.02 m/s, direction 225°, rain 0.0 mm/h, daily rain 1.2 mm, solar 120.5 W/m², UV 1.0 (InfluxDB: sent)
-Living room [indoor, online, room=Living room]: 22.39 °C, 44 % RH, 1013.3 hPa (InfluxDB: sent)
-Cellar [ch1, online, room=Cellar]: 18.89 °C, 51 % RH (InfluxDB: recovery hold, 12m 30s left)
+Living room [indoor, online]: 22.39 °C, 44 % RH, 1013.3 hPa (InfluxDB: sent)
+Cellar [ch1, online]: 18.89 °C, 51 % RH (InfluxDB: recovery hold, 12m 30s left)
 ```
 
 The `(InfluxDB: …)` suffix is shown only when InfluxDB writing or dry-run is
@@ -312,8 +313,16 @@ set -a; . ./.env; set +a; LISTEN_PORT=8080 INFLUX_DRY_RUN=true .venv/bin/sws1250
 One point per sensor and upload:
 
 - **Measurement:** `INFLUX_MEASUREMENT`
-- **Tags:** `sensor_id` (`outdoor`, `indoor`, `ch1`…`ch7`), `name`,
-  `model` (`STATION_MODEL`), `room` (only when configured)
+- **Tags:**
+
+  | Tag | Value | Present |
+  | --- | --- | --- |
+  | `sensor_id` | `outdoor`, `indoor`, `ch1`…`ch7` | always |
+  | `name` | `SENSOR_NAMES`, else `Outdoor`, `Indoor`, `Channel N` | always |
+  | `model` | `STATION_MODEL`, else `SWS 12500` | always |
+  | `locality` | `STATION_LOCALITY` | only when configured |
+
+  Any of them can be left out with `INFLUX_IGNORED_TAGS`.
 - **Fields:**
 
   | Sensor | Field | Type | Unit |
@@ -340,15 +349,30 @@ One point per sensor and upload:
 All points of one upload share the same timestamp. Values the station does
 not send are omitted; they are never written as zero.
 
+With `STATION_LOCALITY=Home` and otherwise default settings:
+
 ```text
-weather_station,model=SWS\ 12500,name=Outdoor,sensor_id=outdoor dew_point=10.06,humidity=92i,rain_daily=1.2,rain_rate=0,solar_radiation=120.5,temperature=11.28,uv_index=1,wind_direction=225i,wind_gust=4.02,wind_speed=2.1
-weather_station,model=SWS\ 12500,name=Indoor,sensor_id=indoor humidity=44i,pressure=1013.3,temperature=22.39
-weather_station,model=SWS\ 12500,name=Channel\ 1,sensor_id=ch1 humidity=51i,temperature=18.89
+weather_station,locality=Home,model=SWS\ 12500,name=Outdoor,sensor_id=outdoor dew_point=10.06,humidity=92i,rain_daily=1.2,rain_rate=0,solar_radiation=120.5,temperature=11.28,uv_index=1,wind_direction=225i,wind_gust=4.02,wind_speed=2.1
+weather_station,locality=Home,model=SWS\ 12500,name=Indoor,sensor_id=indoor humidity=44i,pressure=1013.3,temperature=22.39
+weather_station,locality=Home,model=SWS\ 12500,name=Channel\ 1,sensor_id=ch1 humidity=51i,temperature=18.89
 ```
 
 Reachability is not stored as a field: points are written only for sensors
 that report and are outside a recovery hold, so a gap in the series means
 the sensor was offline or settling.
+
+### Several stations
+
+One collector receives one station: it knows a single Station ID and key
+and cannot tell two stations apart. For several stations run one collector
+per station, each with its own `STATION_ID`, `STATION_KEY` and
+`STATION_LOCALITY`; they can all write to the same bucket and measurement.
+The sensor IDs repeat on every station, so `locality` is what separates
+the series.
+
+Set `STATION_LOCALITY` before the first write. Tags are part of a series
+in InfluxDB: points written without the tag stay in a series of their own
+and do not join the ones written with it later.
 
 ## Unit conversion
 

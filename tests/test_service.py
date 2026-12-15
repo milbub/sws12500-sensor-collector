@@ -462,6 +462,39 @@ class TestWslink:
         )
 
 
+    def test_locality_tag_is_on_every_point(
+        self,
+        server: StationServer,
+        make_settings: SettingsFactory,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        pipeline = Pipeline.from_settings(
+            make_settings(INFLUX_DRY_RUN="true", STATION_LOCALITY="Summer house")
+        )
+
+        upload(server, pipeline)
+        upload(server, pipeline, wslink_target())
+
+        lines = raw_lines(capsys.readouterr().out)
+        assert len(lines) == 6
+        assert all(
+            line.startswith("INFLUX RAW DATA: weather_station,locality=Summer\\ house,model=")
+            for line in lines
+        )
+
+    def test_no_locality_tag_by_default(
+        self,
+        server: StationServer,
+        dry_run_pipeline: Pipeline,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        upload(server, dry_run_pipeline)
+
+        lines = raw_lines(capsys.readouterr().out)
+        assert lines
+        assert not any("locality" in line for line in lines)
+
+
 class TestWatchdog:
     def test_accepted_upload_feeds_the_watchdog(
         self,
@@ -543,7 +576,9 @@ class TestLogConfiguration:
             "(plain HTTP)"
         ) in caplog.text
         assert "Station model: SWS 12500" in caplog.text
+        assert "Station locality: not set (no locality tag)" in caplog.text
         assert "Configured sensor names: none" in caplog.text
+        assert "rooms" not in caplog.text
         assert "InfluxDB measurement: weather_station" in caplog.text
         assert "InfluxDB writing is disabled" in caplog.text
         assert "InfluxDB timestamps are generated in UTC" in caplog.text
@@ -561,9 +596,9 @@ class TestLogConfiguration:
         settings = make_settings(
             INFLUX_DRY_RUN="true",
             INFLUX_IGNORED_FIELDS="uv_index,dew_point",
-            INFLUX_IGNORED_TAGS="room",
+            INFLUX_IGNORED_TAGS="model",
             SENSOR_NAMES="outdoor=Garden,ch1=Cellar",
-            SENSOR_ROOMS="ch1=Basement",
+            STATION_LOCALITY="Summer house",
             STATION_TIMEOUT_SECONDS="0",
         )
         pipeline = Pipeline.from_settings(settings)
@@ -572,9 +607,9 @@ class TestLogConfiguration:
             service.log_configuration(settings, server, pipeline.influx)
 
         assert "Configured sensor names: outdoor=Garden, ch1=Cellar" in caplog.text
-        assert "Configured sensor rooms: ch1=Basement" in caplog.text
+        assert "Station locality: Summer house" in caplog.text
         assert "Ignored InfluxDB fields: dew_point, uv_index" in caplog.text
-        assert "Ignored InfluxDB tags: room" in caplog.text
+        assert "Ignored InfluxDB tags: model" in caplog.text
         assert "InfluxDB dry-run is enabled" in caplog.text
         assert "The station watchdog is disabled" in caplog.text
 

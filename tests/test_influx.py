@@ -78,7 +78,7 @@ def test_dry_run_prints_line_protocol_without_connecting(
             make_reading(
                 sensor_id="ch1",
                 name="Wine cellar",
-                room="Basement",
+                locality="Summer house",
                 values={"temperature": 18.89, "humidity": 51},
             )
         ]
@@ -88,8 +88,8 @@ def test_dry_run_prints_line_protocol_without_connecting(
     assert influx.enabled is False
     assert recording_client.instances == []
     assert capsys.readouterr().out == (
-        "INFLUX RAW DATA: weather_station,model=SWS\\ 12500,"
-        "name=Wine\\ cellar,room=Basement,sensor_id=ch1 "
+        "INFLUX RAW DATA: weather_station,locality=Summer\\ house,"
+        "model=SWS\\ 12500,name=Wine\\ cellar,sensor_id=ch1 "
         f"humidity=51i,temperature=18.89 {TIMESTAMP}\n"
     )
 
@@ -154,6 +154,43 @@ def test_ignored_fields_and_tags(
     line = influx.create_point(make_reading()).to_line_protocol()
 
     assert line == f"weather,sensor_id=ch1 temperature=21.5 {TIMESTAMP}"
+
+
+def test_locality_tag_is_left_out_when_not_configured(
+    make_settings: SettingsFactory, make_reading: ReadingFactory
+) -> None:
+    influx = InfluxOutput(make_settings(INFLUX_DRY_RUN="true"))
+
+    line = influx.create_point(make_reading(locality=None)).to_line_protocol()
+
+    assert line == (
+        "weather_station,model=SWS\\ 12500,name=Channel\\ 1,sensor_id=ch1 "
+        f"humidity=45i,temperature=21.5 {TIMESTAMP}"
+    )
+
+
+def test_locality_tag_can_be_ignored(
+    make_settings: SettingsFactory, make_reading: ReadingFactory
+) -> None:
+    influx = InfluxOutput(
+        make_settings(INFLUX_DRY_RUN="true", INFLUX_IGNORED_TAGS="locality")
+    )
+
+    line = influx.create_point(make_reading(locality="Home")).to_line_protocol()
+
+    assert "locality" not in line
+
+
+def test_room_is_not_a_known_tag(
+    make_settings: SettingsFactory, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert "room" not in InfluxOutput.AVAILABLE_TAGS
+    assert "locality" in InfluxOutput.AVAILABLE_TAGS
+
+    with caplog.at_level(logging.WARNING, logger="sws12500-sensors"):
+        InfluxOutput(make_settings(INFLUX_IGNORED_TAGS="room"))
+
+    assert "room" in caplog.text
 
 
 def test_point_skipped_when_no_fields_remain(

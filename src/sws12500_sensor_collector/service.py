@@ -88,23 +88,21 @@ def log_configuration(
     )
 
     LOGGER.info("Station model: %s", settings.station_model)
-
-    for label, mapping in (
-        ("names", settings.sensor_names),
-        ("rooms", settings.sensor_rooms),
-    ):
-        LOGGER.info(
-            "Configured sensor %s: %s",
-            label,
-            (
-                ", ".join(
-                    f"{sensor_id}={value}"
-                    for sensor_id, value in mapping.items()
-                )
-                if mapping
-                else "none"
-            ),
-        )
+    LOGGER.info(
+        "Station locality: %s",
+        settings.station_locality or "not set (no locality tag)",
+    )
+    LOGGER.info(
+        "Configured sensor names: %s",
+        (
+            ", ".join(
+                f"{sensor_id}={value}"
+                for sensor_id, value in settings.sensor_names.items()
+            )
+            if settings.sensor_names
+            else "none"
+        ),
+    )
 
     LOGGER.info(
         "InfluxDB measurement: %s",

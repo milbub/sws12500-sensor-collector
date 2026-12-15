@@ -135,8 +135,8 @@ class TestSettings:
         assert settings.tls_cert_file == ""
         assert settings.tls_key_file == ""
         assert settings.station_timeout_seconds == 300.0
+        assert settings.station_locality == ""
         assert settings.sensor_names == {}
-        assert settings.sensor_rooms == {}
         assert settings.influx_enabled is False
         assert settings.influx_dry_run is False
         assert settings.influx_url == "http://localhost:8086"
@@ -217,14 +217,30 @@ class TestSettings:
         with pytest.raises(ValueError, match="STATION_TIMEOUT_SECONDS"):
             Settings.from_environment()
 
-    def test_sensor_names_and_rooms(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_station_locality(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("STATION_LOCALITY", "  Summer house ")
+        assert Settings.from_environment().station_locality == "Summer house"
+
+        # Unlike the model, the locality has no default and may stay empty.
+        monkeypatch.setenv("STATION_LOCALITY", " ")
+        assert Settings.from_environment().station_locality == ""
+
+    def test_sensor_names(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("SENSOR_NAMES", "outdoor=Garden,ch1=Cellar")
-        monkeypatch.setenv("SENSOR_ROOMS", "indoor=Living room")
 
         settings = Settings.from_environment()
 
         assert settings.sensor_names == {"outdoor": "Garden", "ch1": "Cellar"}
-        assert settings.sensor_rooms == {"indoor": "Living room"}
+
+    def test_sensor_rooms_are_no_longer_a_setting(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Not even validated: the variable is simply not read any more.
+        monkeypatch.setenv("SENSOR_ROOMS", "not a valid map")
+
+        settings = Settings.from_environment()
+
+        assert not hasattr(settings, "sensor_rooms")
 
     def test_invalid_sensor_names(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("SENSOR_NAMES", "shed=Shed")
@@ -276,12 +292,12 @@ class TestSettings:
 
     def test_ignored_fields_and_tags(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("INFLUX_IGNORED_FIELDS", "dew_point, uv_index")
-        monkeypatch.setenv("INFLUX_IGNORED_TAGS", "room")
+        monkeypatch.setenv("INFLUX_IGNORED_TAGS", "locality")
 
         settings = Settings.from_environment()
 
         assert settings.influx_ignored_fields == frozenset({"dew_point", "uv_index"})
-        assert settings.influx_ignored_tags == frozenset({"room"})
+        assert settings.influx_ignored_tags == frozenset({"locality"})
 
     def test_recovery_hold_validation(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("INFLUX_RECOVERY_HOLD_SECONDS", "-1")
