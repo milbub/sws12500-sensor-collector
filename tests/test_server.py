@@ -268,6 +268,34 @@ class TestRejections:
         status, _, _ = send_to(server, pws_target())
         assert status == 200
 
+    @pytest.mark.parametrize("method", ["GET", "POST"])
+    def test_malformed_target_is_answered(
+        self,
+        server: StationServer,
+        caplog: pytest.LogCaptureFixture,
+        method: str,
+    ) -> None:
+        # An absolute URL with a broken IPv6 host cannot be split.
+        request = (
+            f"{method} http://[x{PWS_PATH}?ID={STATION_ID}&PASSWORD={STATION_KEY} "
+            "HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n"
+        ).encode()
+
+        with caplog.at_level(logging.DEBUG, logger="sws12500-sensors"):
+            answer = raw_exchange(server, request)
+
+        assert answer.startswith(b"HTTP/1.1 400 Bad Request\r\n")
+        assert answer.endswith(b"\r\n\r\nBad Request")
+        assert server.take_uploads() == []
+        assert "Ignoring request with a malformed target from 127.0.0.1" in (
+            caplog.text
+        )
+        assert "Unhandled error" not in caplog.text
+        assert STATION_KEY not in caplog.text
+
+        status, _, _ = send_to(server, pws_target())
+        assert status == 200
+
     def test_silent_client_is_dropped_after_the_timeout(
         self, server: StationServer, monkeypatch: pytest.MonkeyPatch
     ) -> None:

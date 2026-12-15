@@ -210,10 +210,21 @@ class StationRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_upload(self, read_body: bool) -> None:
         """Route, authenticate and queue one upload."""
-        url = urlsplit(self.path)
+        client = self.client_address[0]
+
+        try:
+            url = urlsplit(self.path)
+        except ValueError:
+            # For example an absolute URL with a broken IPv6 host.
+            LOGGER.info(
+                "Ignoring request with a malformed target from %s",
+                client,
+            )
+            self._respond(HTTPStatus.BAD_REQUEST, "Bad Request")
+            return
+
         path = _REPEATED_SLASHES.sub("/", url.path)
         protocol = ROUTES.get(path)
-        client = self.client_address[0]
 
         if protocol is None:
             LOGGER.info(
