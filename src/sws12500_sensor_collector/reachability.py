@@ -149,6 +149,7 @@ class ReachabilityGate:
         reading: SensorReading,
         state: _SensorReachability,
     ) -> InfluxDecision:
+        """Count an unreachable reading and cancel or schedule a hold."""
         state.unreachable_streak += 1
 
         if state.hold_started_at is not None:
@@ -194,6 +195,7 @@ class ReachabilityGate:
         state: _SensorReachability,
         now: float,
     ) -> InfluxDecision:
+        """End the outage, start a pending hold and decide about the write."""
         was_unreachable = state.unreachable_streak > 0
         state.unreachable_streak = 0
 

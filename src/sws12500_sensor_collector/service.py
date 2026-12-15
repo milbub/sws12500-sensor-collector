@@ -66,6 +66,7 @@ def install_signal_handlers() -> None:
     """Request a clean shutdown on SIGINT or SIGTERM."""
 
     def stop_handler(signum: int, _frame: Any) -> None:
+        """Ask the service loop to stop after the current iteration."""
         LOGGER.info("Received signal %s; stopping", signum)
         STOP_EVENT.set()
 
