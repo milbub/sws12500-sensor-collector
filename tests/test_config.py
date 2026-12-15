@@ -1,0 +1,266 @@
+"""Tests for configuration loading (config.py)."""
+
+from __future__ import annotations
+
+import logging
+
+import pytest
+
+from sws12500_sensor_collector.config import (
+    SENSOR_IDS,
+    Settings,
+    env_bool,
+    env_csv_set,
+    env_float,
+    env_int,
+    env_sensor_map,
+)
+
+
+class TestEnvHelpers:
+    @pytest.mark.parametrize("raw", ["1", "true", " YES ", "On"])
+    def test_env_bool_true(self, monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+        monkeypatch.setenv("FLAG", raw)
+        assert env_bool("FLAG") is True
+
+    @pytest.mark.parametrize("raw", ["0", "false", "No", "off"])
+    def test_env_bool_false(self, monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+        monkeypatch.setenv("FLAG", raw)
+        assert env_bool("FLAG", default=True) is False
+
+    def test_env_bool_default_and_invalid(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("FLAG", raising=False)
+        assert env_bool("FLAG", default=True) is True
+
+        monkeypatch.setenv("FLAG", "maybe")
+        with pytest.raises(ValueError, match="FLAG must be one of"):
+            env_bool("FLAG")
+
+    def test_env_float(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("NUM", raising=False)
+        assert env_float("NUM", default=1.5) == 1.5
+
+        monkeypatch.setenv("NUM", " ")
+        assert env_float("NUM", default=1.5) == 1.5
+
+        monkeypatch.setenv("NUM", "2.25")
+        assert env_float("NUM", default=1.5) == 2.25
+
+        monkeypatch.setenv("NUM", "abc")
+        with pytest.raises(ValueError, match="NUM must be a number"):
+            env_float("NUM", default=1.5)
+
+    def test_env_int(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("NUM", "3")
+        assert env_int("NUM", default=1) == 3
+
+        monkeypatch.setenv("NUM", "3.5")
+        with pytest.raises(ValueError, match="NUM must be an integer"):
+            env_int("NUM", default=1)
+
+    def test_env_csv_set(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("LIST", " a, b ,,a ")
+        assert env_csv_set("LIST") == frozenset({"a", "b"})
+
+        monkeypatch.delenv("LIST")
+        assert env_csv_set("LIST") == frozenset()
+
+
+class TestEnvSensorMap:
+    def test_sensor_ids(self) -> None:
+        assert SENSOR_IDS == (
+            "outdoor",
+            "indoor",
+            "ch1",
+            "ch2",
+            "ch3",
+            "ch4",
+            "ch5",
+            "ch6",
+            "ch7",
+        )
+
+    def test_unset_or_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        assert env_sensor_map("MAP") == {}
+
+        monkeypatch.setenv("MAP", " , ")
+        assert env_sensor_map("MAP") == {}
+
+    def test_pairs(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("MAP", " outdoor = Garden ,CH1=Wine cellar,, ")
+
+        assert env_sensor_map("MAP") == {
+            "outdoor": "Garden",
+            "ch1": "Wine cellar",
+        }
+
+    def test_value_may_contain_equals_sign(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("MAP", "indoor=a=b")
+
+        assert env_sensor_map("MAP") == {"indoor": "a=b"}
+
+    @pytest.mark.parametrize("raw", ["outdoor", "outdoor=", "=Garden", "ch1= "])
+    def test_malformed_pair(self, monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+        monkeypatch.setenv("MAP", raw)
+
+        with pytest.raises(ValueError, match="MAP must be a comma-separated"):
+            env_sensor_map("MAP")
+
+    @pytest.mark.parametrize("raw", ["ch8=Attic", "ch0=Attic", "garden=Garden"])
+    def test_unknown_sensor_id(self, monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+        monkeypatch.setenv("MAP", raw)
+
+        with pytest.raises(ValueError, match="MAP contains unknown sensor ID"):
+            env_sensor_map("MAP")
+
+    def test_duplicate_sensor_id(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("MAP", "ch1=Cellar,CH1=Attic")
+
+        with pytest.raises(ValueError, match="'ch1' more than once"):
+            env_sensor_map("MAP")
+
+
+@pytest.mark.usefixtures("base_env")
+class TestSettings:
+    def test_defaults(self) -> None:
+        settings = Settings.from_environment()
+
+        assert settings.station_id == "test-station"
+        assert settings.station_key == "test-key"
+        assert settings.listen_host == "0.0.0.0"
+        assert settings.listen_port == 80
+        assert settings.station_timeout_seconds == 300.0
+        assert settings.sensor_names == {}
+        assert settings.sensor_rooms == {}
+        assert settings.influx_enabled is False
+        assert settings.influx_dry_run is False
+        assert settings.influx_url == "http://localhost:8086"
+        assert settings.influx_bucket == "sensors"
+        assert settings.influx_measurement == "weather_station"
+        assert settings.influx_ignored_fields == frozenset()
+        assert settings.influx_ignored_tags == frozenset()
+        assert settings.influx_recovery_hold_seconds == 1800.0
+        assert settings.influx_recovery_hold_min_unreachable_samples == 2
+
+    @pytest.mark.parametrize("name", ["STATION_ID", "STATION_KEY"])
+    def test_required_station_values(
+        self, monkeypatch: pytest.MonkeyPatch, name: str
+    ) -> None:
+        monkeypatch.setenv(name, " ")
+
+        with pytest.raises(ValueError, match=f"{name} is empty"):
+            Settings.from_environment()
+
+    def test_listener(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("LISTEN_HOST", " 127.0.0.1 ")
+        monkeypatch.setenv("LISTEN_PORT", "8080")
+
+        settings = Settings.from_environment()
+
+        assert settings.listen_host == "127.0.0.1"
+        assert settings.listen_port == 8080
+
+    def test_listen_host_must_not_be_empty(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("LISTEN_HOST", " ")
+
+        with pytest.raises(ValueError, match="LISTEN_HOST must not be empty"):
+            Settings.from_environment()
+
+    @pytest.mark.parametrize("value", ["0", "-1", "65536"])
+    def test_listen_port_range(
+        self, monkeypatch: pytest.MonkeyPatch, value: str
+    ) -> None:
+        monkeypatch.setenv("LISTEN_PORT", value)
+
+        with pytest.raises(ValueError, match="LISTEN_PORT must be between"):
+            Settings.from_environment()
+
+    def test_station_timeout(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("STATION_TIMEOUT_SECONDS", "0")
+        assert Settings.from_environment().station_timeout_seconds == 0.0
+
+        monkeypatch.setenv("STATION_TIMEOUT_SECONDS", "-1")
+        with pytest.raises(ValueError, match="STATION_TIMEOUT_SECONDS"):
+            Settings.from_environment()
+
+    def test_sensor_names_and_rooms(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("SENSOR_NAMES", "outdoor=Garden,ch1=Cellar")
+        monkeypatch.setenv("SENSOR_ROOMS", "indoor=Living room")
+
+        settings = Settings.from_environment()
+
+        assert settings.sensor_names == {"outdoor": "Garden", "ch1": "Cellar"}
+        assert settings.sensor_rooms == {"indoor": "Living room"}
+
+    def test_invalid_sensor_names(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("SENSOR_NAMES", "shed=Shed")
+
+        with pytest.raises(ValueError, match="SENSOR_NAMES contains unknown"):
+            Settings.from_environment()
+
+    def test_influx_enabled_requires_connection_values(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("INFLUX_ENABLED", "true")
+
+        with pytest.raises(ValueError, match="INFLUX_TOKEN, INFLUX_ORG"):
+            Settings.from_environment()
+
+    def test_influx_enabled(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("INFLUX_ENABLED", "true")
+        monkeypatch.setenv("INFLUX_TOKEN", "t")
+        monkeypatch.setenv("INFLUX_ORG", "home")
+
+        settings = Settings.from_environment()
+
+        assert settings.influx_enabled is True
+        assert settings.influx_dry_run is False
+
+    def test_dry_run_overrides_enabled(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        monkeypatch.setenv("INFLUX_ENABLED", "true")
+        monkeypatch.setenv("INFLUX_DRY_RUN", "true")
+
+        with caplog.at_level(logging.WARNING, logger="sws12500-sensors"):
+            settings = Settings.from_environment()
+
+        # No connection values are needed: dry-run never connects.
+        assert settings.influx_enabled is False
+        assert settings.influx_dry_run is True
+        assert "INFLUX_DRY_RUN=true overrides INFLUX_ENABLED=true" in caplog.text
+
+    def test_measurement_must_not_be_empty(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("INFLUX_MEASUREMENT", " ")
+
+        with pytest.raises(ValueError, match="INFLUX_MEASUREMENT"):
+            Settings.from_environment()
+
+    def test_ignored_fields_and_tags(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("INFLUX_IGNORED_FIELDS", "dew_point, uv_index")
+        monkeypatch.setenv("INFLUX_IGNORED_TAGS", "room")
+
+        settings = Settings.from_environment()
+
+        assert settings.influx_ignored_fields == frozenset({"dew_point", "uv_index"})
+        assert settings.influx_ignored_tags == frozenset({"room"})
+
+    def test_recovery_hold_validation(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("INFLUX_RECOVERY_HOLD_SECONDS", "-1")
+        with pytest.raises(ValueError, match="INFLUX_RECOVERY_HOLD_SECONDS"):
+            Settings.from_environment()
+
+        monkeypatch.setenv("INFLUX_RECOVERY_HOLD_SECONDS", "0")
+        monkeypatch.setenv("INFLUX_RECOVERY_HOLD_MIN_UNREACHABLE_SAMPLES", "0")
+        with pytest.raises(
+            ValueError, match="INFLUX_RECOVERY_HOLD_MIN_UNREACHABLE_SAMPLES"
+        ):
+            Settings.from_environment()

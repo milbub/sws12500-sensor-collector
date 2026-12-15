@@ -1,0 +1,82 @@
+# AGENTS.md
+
+Guidance for AI coding agents working in this repository. See
+[README.md](README.md) for user-facing documentation and
+[ROADMAP.md](ROADMAP.md) for the plan, decisions and open questions.
+
+## Git workflow
+
+- **Commit automatically after each logical change.** One self-contained
+  change = one commit (e.g. dependency bump, bug fix, refactor, docs).
+  Do not batch unrelated changes into one commit.
+- **Never push.** Pushing is done manually by the user.
+- Commit messages: short imperative subject line in English (≤ 72 chars),
+  blank line, optional body explaining *why*.
+- Never commit secrets or personal data: `.env`, tokens, station IDs and
+  keys, IP addresses, usernames or paths. Use obvious placeholders in docs.
+
+## Project overview
+
+Small Python service packaged with a src layout (`pyproject.toml`,
+setuptools). It is a sibling of dirigera-sensor-collector and mirrors its
+structure, configuration and deployment on purpose – keep them aligned.
+Package `src/sws12500_sensor_collector/`, one concern per module:
+
+- `config.py` – `Settings.from_environment()` loads and validates all env
+  variables; invalid configuration raises `ValueError` → exit code 2. It
+  also defines the sensor IDs (`outdoor`, `indoor`, `ch1`…`ch7`).
+- `service.py` – logging setup and `main()`.
+
+Entry point (`[project.scripts]`): `sws12500-sensor-collector` →
+`service:main`; `python -m sws12500_sensor_collector` runs the collector.
+The logger name `sws12500-sensors` is part of the log output users see –
+do not rename it casually.
+
+## Conventions
+
+- Python ≥ 3.10, `from __future__ import annotations`, full type hints,
+  frozen `slots=True` dataclasses, docstrings on every function/class.
+- Code, comments, logs and docs in English.
+- Keep the defensive style: a malformed or failing upload must be logged
+  and answered, never crash the service.
+- Never log the station ID or key, nor a raw query string that may
+  contain them.
+- Time handling: InfluxDB timestamps are **UTC**; log timestamps use
+  **system local time**. Do not mix them.
+- Configuration only via environment variables; document every new
+  variable in the README configuration table and in `.env.example`
+  (`tests/test_env_example.py` enforces this).
+- Keep one concern per module; add a matching `tests/test_<module>.py`.
+
+## Dependencies
+
+- Runtime versions are pinned exactly (`==`) in `requirements.txt`, the
+  single source of truth: `pyproject.toml` reads it via
+  `[tool.setuptools.dynamic]`. Dev tools are pinned in
+  `requirements-dev.txt`, which also installs the package in editable
+  mode. When updating, diff the library source between versions and
+  reflect useful changes.
+- `influxdb-client` is the only runtime dependency; the HTTP listener
+  uses the standard library on purpose.
+
+## Tests
+
+The pytest suite lives in `tests/` (one test module per source module)
+and runs against the installed package; it needs no weather station,
+InfluxDB, root or systemd:
+
+```bash
+.venv/bin/pip install -r requirements-dev.txt
+```
+
+```bash
+.venv/bin/pytest
+```
+
+- `tests/conftest.py` – autouse fixture that clears every application
+  environment variable, plus `base_env` with the minimal configuration.
+
+Every new feature or bug fix comes with tests. Run the whole suite before
+each commit; it must pass.
+
+Never write to a real InfluxDB without the user's consent.
