@@ -51,6 +51,15 @@ class TestEnvHelpers:
         with pytest.raises(ValueError, match="NUM must be a number"):
             env_float("NUM", default=1.5)
 
+    @pytest.mark.parametrize("value", ["nan", "NaN", "inf", "-inf", "Infinity"])
+    def test_env_float_rejects_non_finite_values(
+        self, monkeypatch: pytest.MonkeyPatch, value: str
+    ) -> None:
+        monkeypatch.setenv("NUM", value)
+
+        with pytest.raises(ValueError, match="NUM must be a finite number"):
+            env_float("NUM", default=1.5)
+
     def test_env_int(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("NUM", "3")
         assert env_int("NUM", default=1) == 3
@@ -254,6 +263,20 @@ class TestSettings:
 
         monkeypatch.setenv("STATION_TIMEOUT_SECONDS", "-1")
         with pytest.raises(ValueError, match="STATION_TIMEOUT_SECONDS"):
+            Settings.from_environment()
+
+    @pytest.mark.parametrize(
+        "name", ["STATION_TIMEOUT_SECONDS", "INFLUX_RECOVERY_HOLD_SECONDS"]
+    )
+    @pytest.mark.parametrize("value", ["nan", "inf"])
+    def test_durations_must_be_finite(
+        self, monkeypatch: pytest.MonkeyPatch, name: str, value: str
+    ) -> None:
+        # nan would pass the "not negative" checks and silently disable the
+        # watchdog or the hold; inf cannot be formatted as a duration.
+        monkeypatch.setenv(name, value)
+
+        with pytest.raises(ValueError, match=f"{name} must be a finite number"):
             Settings.from_environment()
 
     def test_station_locality(self, monkeypatch: pytest.MonkeyPatch) -> None:

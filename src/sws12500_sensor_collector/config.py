@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 from dataclasses import dataclass
 from typing import Mapping
@@ -57,11 +58,20 @@ def env_float(name: str, default: float) -> float:
         return default
 
     try:
-        return float(value)
+        number = float(value)
     except ValueError as exc:
         raise ValueError(
             f"{name} must be a number; received {value!r}"
         ) from exc
+
+    # float() also accepts "nan" and "inf", which no setting can use: they
+    # slip through range checks and break duration arithmetic later.
+    if not math.isfinite(number):
+        raise ValueError(
+            f"{name} must be a finite number; received {value!r}"
+        )
+
+    return number
 
 
 def env_int(name: str, default: int) -> int:
