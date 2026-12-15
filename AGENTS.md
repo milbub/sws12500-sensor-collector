@@ -55,6 +55,14 @@ Entry point (`[project.scripts]`): `sws12500-sensor-collector` →
 The logger name `sws12500-sensors` is part of the log output users see –
 do not rename it casually.
 
+`deploy/install_service.sh` – idempotent systemd installer/uninstaller,
+kept as close as possible to the one in dirigera-sensor-collector. The
+unit runs `python -m sws12500_sensor_collector` from the project venv and
+grants `CAP_NET_BIND_SERVICE` (the station can only send to port 80).
+Nothing is hard-coded: project dir defaults to the parent of `deploy/`,
+user to `$SUDO_USER` (or the project dir owner), all overridable by
+options. Keep it generic – no personal usernames, hosts or paths.
+
 ## Conventions
 
 - Python ≥ 3.10, `from __future__ import annotations`, full type hints,
