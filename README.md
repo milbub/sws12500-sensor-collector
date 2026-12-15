@@ -181,7 +181,7 @@ Then set in `.env`:
 TLS_CERT_FILE=/etc/sws12500-sensor-collector/cert.pem
 TLS_KEY_FILE=/etc/sws12500-sensor-collector/key.pem
 LISTEN_PORT=4443
-STATION_MODEL=SWS 16600
+STATION_MODEL="SWS 16600"
 ```
 
 With `TLS_CERT_FILE` set the listener speaks HTTPS only. Not sure which
@@ -265,6 +265,12 @@ for several variables.
 
 Boolean variables accept `true/false`, `1/0`, `yes/no`, `on/off`.
 
+Put a value that contains a space in double quotes, as in
+`STATION_MODEL="SWS 16600"`. systemd would read it without them, but the
+shell would not: when `.env` is loaded for a foreground run (see
+[Usage](#usage)), an unquoted value is cut at the first space and the
+variable is lost.
+
 Sensor IDs are fixed: `outdoor` (7-in-1 sensor), `indoor` (console) and
 `ch1`…`ch7` (additional sensors by channel). Names may contain spaces but
 not commas.
@@ -276,7 +282,7 @@ STATION_ID=replace-me
 STATION_KEY=replace-me
 STATION_LOCALITY=Home
 
-SENSOR_NAMES=outdoor=Garden,indoor=Living room,ch1=Cellar
+SENSOR_NAMES="outdoor=Garden,indoor=Living room,ch1=Cellar"
 
 INFLUX_ENABLED=true
 INFLUX_URL=http://localhost:8086

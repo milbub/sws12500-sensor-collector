@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -35,6 +37,14 @@ def variables_read_by_code() -> set[str]:
     return names
 
 
+def unquote(value: str) -> str:
+    """Remove the double quotes systemd and the shell both strip."""
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        return value[1:-1]
+
+    return value
+
+
 def parse_env_file(path: Path) -> dict[str, str]:
     values: dict[str, str] = {}
 
@@ -45,9 +55,25 @@ def parse_env_file(path: Path) -> dict[str, str]:
             continue
 
         name, _, value = stripped.partition("=")
-        values[name.strip()] = value.strip()
+        values[name.strip()] = unquote(value.strip())
 
     return values
+
+
+COMMENTED_EXAMPLE = re.compile(r"#([A-Z][A-Z0-9_]*)=(.*)")
+
+
+def commented_examples() -> dict[str, str]:
+    """Return the non-empty ``#NAME=value`` lines of .env.example, unquoted."""
+    examples: dict[str, str] = {}
+
+    for line in ENV_EXAMPLE.read_text(encoding="utf-8").splitlines():
+        match = COMMENTED_EXAMPLE.fullmatch(line.strip())
+
+        if match is not None and match.group(2):
+            examples[match.group(1)] = unquote(match.group(2))
+
+    return examples
 
 
 def test_code_reads_known_variables() -> None:
@@ -99,13 +125,75 @@ def test_commented_examples_are_valid(monkeypatch: pytest.MonkeyPatch) -> None:
     for name, value in parse_env_file(ENV_EXAMPLE).items():
         monkeypatch.setenv(name, value)
 
-    for line in ENV_EXAMPLE.read_text(encoding="utf-8").splitlines():
-        match = re.fullmatch(r"#([A-Z][A-Z0-9_]*)=(.*)", line.strip())
+    examples = commented_examples()
 
-        if match is not None and match.group(2):
-            monkeypatch.setenv(match.group(1), match.group(2))
+    # Guards the pattern: without matches the test would pass vacuously.
+    assert examples["STATION_MODEL"] == "SWS 12500"
+
+    for name, value in examples.items():
+        monkeypatch.setenv(name, value)
 
     Settings.from_environment()
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="sh is not available")
+def test_env_example_can_be_loaded_by_a_shell(tmp_path: Path) -> None:
+    # The README loads .env with ". ./.env" for a foreground run. A value
+    # with an unquoted space would be cut there and the variable lost.
+    uncommented = tmp_path / "env"
+    uncommented.write_text(
+        "\n".join(
+            line.strip().removeprefix("#")
+            if COMMENTED_EXAMPLE.fullmatch(line.strip())
+            else line
+            for line in ENV_EXAMPLE.read_text(encoding="utf-8").splitlines()
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    expected = {**parse_env_file(ENV_EXAMPLE), **commented_examples()}
+
+    # "set -a" exports everything the file assigns; "env" prints it.
+    result = subprocess.run(
+        ["sh", "-c", 'set -a; . "$1"; set +a; env', "sh", str(uncommented)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+        env={"PATH": "/usr/bin:/bin"},
+    )
+    loaded = dict(
+        line.split("=", 1) for line in result.stdout.splitlines() if "=" in line
+    )
+
+    assert result.stderr == ""
+    assert result.returncode == 0
+    assert {name: loaded.get(name) for name in expected} == expected
+    assert expected["SENSOR_NAMES"] == (
+        "outdoor=Garden,indoor=Living room,ch1=Cellar"
+    )
+
+
+def test_readme_examples_quote_values_with_spaces() -> None:
+    blocks = re.findall(
+        r"^```ini\n(.*?)^```",
+        README.read_text(encoding="utf-8"),
+        re.MULTILINE | re.DOTALL,
+    )
+    assignments = [
+        line
+        for block in blocks
+        for line in block.splitlines()
+        if re.match(r"[A-Z][A-Z0-9_]*=", line)
+    ]
+
+    assert 'STATION_MODEL="SWS 16600"' in assignments
+
+    for line in assignments:
+        value = line.partition("=")[2]
+
+        if " " in value:
+            assert value.startswith('"') and value.endswith('"'), line
 
 
 # --- README configuration table ---------------------------------------------
