@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sws12500-sensor-collector"
+version = "0.1.0"
+description = "Receive weather data pushed by a Sencor SWS 12500 weather station and write it to InfluxDB."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+keywords = ["sencor", "sws12500", "sws16600", "weather-station", "influxdb", "sensors"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: POSIX :: Linux",
+    "Topic :: Home Automation",
+]
+# Exact versions are pinned in requirements.txt (single source of truth).
+dynamic = ["dependencies"]
+
+[project.scripts]
+sws12500-sensor-collector = "sws12500_sensor_collector.service:main"
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers"]

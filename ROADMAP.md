@@ -9,14 +9,15 @@ deployment. How the station data is captured is derived from
 [schizza/SWS-12500-custom-component](https://github.com/schizza/SWS-12500-custom-component)
 (MIT).
 
-Status: **planning** – nothing is implemented yet.
+Status: **implemented, not yet verified on a real station.** Milestones
+M0–M3 and M5 are done and covered by tests; M4 needs the station itself.
 
 ## Scope
 
 - Sencor SWS 12500 with firmware < 3.0 (PWS/WU protocol) is the primary
   target.
 - Sencor SWS 16600 and SWS 12500 with firmware ≥ 3.0 (WSLink protocol) are
-  an optional later milestone.
+  supported as well.
 - Other stations and vendors, Home Assistant, and re-sending data to Windy
   or Počasí Meteo are out of scope.
 
@@ -24,8 +25,8 @@ Status: **planning** – nothing is implemented yet.
 
 | Topic | Decision |
 | --- | --- |
-| Protocol | PWS/WU first; WSLink later on a second route active at the same time |
-| Listening port | `80` by default, because firmware 1.0 ignores `:port` in the configured URL; the systemd unit grants `CAP_NET_BIND_SERVICE` so the service still runs unprivileged |
+| Protocol | PWS/WU and WSLink, each on its own route, both active at the same time |
+| Listening port | `80` by default, because with firmware 1.0 the station sends nothing at all when its URL contains `:port`, and port 80 without it; the systemd unit grants `CAP_NET_BIND_SERVICE` so the service still runs unprivileged |
 | HTTP server | Python standard library, single-threaded with timeouts; `influxdb-client` stays the only runtime dependency |
 | Units | Everything is stored in metric units (see [Unit conversion](#unit-conversion)) |
 | Data model | One InfluxDB point per sensor and upload, as in dirigera-sensor-collector |
@@ -83,7 +84,8 @@ Rules:
 - Temperatures keep two decimals: a 0.1 °F step is about 0.06 °C, so one
   decimal would lose resolution of values sent in tenths of °F.
 - An empty, missing or non-numeric value yields no field; it is never
-  converted to zero.
+  converted to zero. The same goes for a number beyond ±1 000 000, which
+  no quantity of the station can reach.
 - WSLink uploads are already metric and are stored without conversion,
   using the same field names and units.
 
@@ -93,7 +95,11 @@ Measurement `weather_station` (configurable), one point per sensor and
 upload.
 
 - **Tags:** `sensor_id` (`outdoor`, `indoor`, `ch1`…`ch7`), `name`,
-  `model`, `room` – the same tag set as dirigera-sensor-collector.
+  `model`, `locality`. `model` comes from `STATION_MODEL`; `locality`
+  comes from `STATION_LOCALITY`, is the same on every point of one
+  collector and is left out when not configured. It replaces the
+  per-sensor `room` tag of dirigera-sensor-collector, so that several
+  stations can share a bucket.
 - **Fields:**
   - `outdoor` (7-in-1 sensor): `temperature` (°C), `humidity` (%),
     `dew_point` (°C), `wind_speed` (m/s), `wind_gust` (m/s),
@@ -102,13 +108,16 @@ upload.
   - `indoor` (console): `temperature` (°C), `humidity` (%), `pressure`
     (hPa)
   - `ch1`…`ch7` (additional sensors): `temperature` (°C), `humidity` (%)
+  - WSLink only: `heat_index`, `wind_chill`, `wbgt` (°C), `rain_hourly`,
+    `rain_weekly`, `rain_monthly`, `rain_yearly` (mm) on `outdoor`, and
+    `battery_ok` (1 = normal, 0 = low) on every sensor
 
 Example:
 
 ```text
-weather_station,sensor_id=outdoor,name=Outdoor,model=SWS\ 12500 temperature=11.28,humidity=92i,dew_point=10.06,wind_speed=2.1,wind_gust=4.02,wind_direction=225i,rain_rate=0.0,rain_daily=1.2,solar_radiation=120.5,uv_index=1.0
-weather_station,sensor_id=indoor,name=Indoor,model=SWS\ 12500 temperature=22.39,humidity=44i,pressure=1013.3
-weather_station,sensor_id=ch1,name=Channel\ 1,model=SWS\ 12500 temperature=18.89,humidity=51i
+weather_station,model=SWS\ 12500,name=Outdoor,sensor_id=outdoor dew_point=10.06,humidity=92i,rain_daily=1.2,rain_rate=0,solar_radiation=120.5,temperature=11.28,uv_index=1,wind_direction=225i,wind_gust=4.02,wind_speed=2.1
+weather_station,model=SWS\ 12500,name=Indoor,sensor_id=indoor humidity=44i,pressure=1013.3,temperature=22.39
+weather_station,model=SWS\ 12500,name=Channel\ 1,sensor_id=ch1 humidity=51i,temperature=18.89
 ```
 
 ## Configuration
@@ -119,11 +128,13 @@ Environment variables only, as in dirigera-sensor-collector.
 | --- | --- | --- |
 | `STATION_ID` | – (required) | Station ID the station must send |
 | `STATION_KEY` | – (required) | Station key the station must send |
+| `STATION_MODEL` | `SWS 12500` | Value of the `model` tag |
+| `STATION_LOCALITY` | – | Optional `locality` tag on every point; no tag when unset |
 | `LISTEN_HOST` | `0.0.0.0` | Address to listen on |
 | `LISTEN_PORT` | `80` | Port to listen on |
+| `TLS_CERT_FILE`, `TLS_KEY_FILE` | – | Serve HTTPS instead of HTTP |
 | `STATION_TIMEOUT_SECONDS` | `300` | Watchdog; `0` disables it |
-| `SENSOR_NAMES` | – | Optional `name` tags, e.g. `outdoor=Garden,ch1=Cellar` |
-| `SENSOR_ROOMS` | – | Optional `room` tags, same format |
+| `SENSOR_NAMES` | `Outdoor`, `Indoor`, `Channel 1`…`Channel 7` | `name` tags, e.g. `outdoor=Garden,ch1=Cellar` |
 | `LOG_LEVEL` | `INFO` | Unchanged |
 | `INFLUX_ENABLED`, `INFLUX_DRY_RUN`, `INFLUX_URL`, `INFLUX_TOKEN`, `INFLUX_ORG`, `INFLUX_BUCKET` | unchanged | Same meaning and defaults |
 | `INFLUX_MEASUREMENT` | `weather_station` | Only the default differs |
@@ -149,7 +160,7 @@ Dropped because they are DIRIGERA-specific: `DIRIGERA_IP`,
 │   ├── sensors.py           per-sensor readings and output lines
 │   ├── reachability.py      offline filtering and recovery hold
 │   ├── influx.py            InfluxDB points, writes and dry-run
-│   ├── server.py            HTTP listener
+│   ├── server.py            HTTP(S) listener
 │   ├── watchdog.py          station timeout detection
 │   └── service.py           main loop and entry point
 └── tests/                   pytest suite, one module per source module
@@ -157,14 +168,14 @@ Dropped because they are DIRIGERA-specific: `DIRIGERA_IP`,
 
 ## Milestones
 
-### M0 – Skeleton
+### M0 – Skeleton ✅
 
 - `pyproject.toml`, pinned requirements, MIT license, `.gitignore`,
   `AGENTS.md` with the same rules as dirigera-sensor-collector.
 - `config.py` with validation, `.env.example`, and the test that keeps
   the code, `.env.example` and the README in sync.
 
-### M1 – PWS/WU ingest
+### M1 – PWS/WU ingest ✅
 
 - `protocol.py`: query parsing, constant-time credential check, unit
   conversion as specified above.
@@ -174,13 +185,13 @@ Dropped because they are DIRIGERA-specific: `DIRIGERA_IP`,
   shutdown.
 - Tests against a real loopback HTTP server; no station needed.
 
-### M2 – InfluxDB, reachability, watchdog
+### M2 – InfluxDB, reachability, watchdog ✅
 
 - `influx.py` with field and tag filtering and dry-run line protocol.
 - `reachability.py`: skip offline sensors, recovery hold.
 - `watchdog.py`: station timeout warning and recovery message.
 
-### M3 – Deployment and documentation
+### M3 – Deployment and documentation ✅
 
 - `deploy/install_service.sh` for `sws12500-sensors.service`, with
   `CAP_NET_BIND_SERVICE` and the hardening options of
@@ -190,17 +201,28 @@ Dropped because they are DIRIGERA-specific: `DIRIGERA_IP`,
 - Station setup guide: AP mode, the custom server section, the firmware
   port bug, and testing with `curl`.
 
-### M4 – Verification on a real station
+### M4 – Verification on a real station ⏳
 
-Capture real uploads with `LOG_LEVEL=DEBUG` and settle the open
-questions below.
+Not started – it cannot be done without the hardware.
 
-### M5 – WSLink / SWS 16600 (optional)
+1. Install the service on the target host with
+   `sudo deploy/install_service.sh`. The installer has only been checked
+   for syntax and by its tests; it has not run on a systemd host yet.
+2. Configure the station as described in the README and capture real
+   uploads with `LOG_LEVEL=DEBUG` and `INFLUX_DRY_RUN=true`.
+3. Settle the open questions below and adjust defaults where needed.
+4. Enable InfluxDB writes.
+
+### M5 – WSLink / SWS 16600 ✅
 
 - `/data/upload.php` over `GET` and `POST`, `wsid`/`wspw`.
 - Connection flags drive reachability; battery levels; hourly to yearly
-  rain totals.
+  rain totals; heat index, wind chill and WBGT as sent by the station.
 - Optional TLS termination (`TLS_CERT_FILE`, `TLS_KEY_FILE`).
+- `STATION_MODEL` sets the `model` tag.
+
+Implemented from the upstream parameter mapping; not verified against a
+real WSLink station.
 
 ## Open questions for M4
 
@@ -212,3 +234,11 @@ questions below.
 - **Upload interval:** unknown; the watchdog default depends on it.
 - **Recovery hold defaults:** 1800 s after 2 samples comes from
   dirigera-sensor-collector and may be too long for a weather station.
+- **URL field:** the README says to enter only the address of the
+  collector, as the upstream guide does. Whether the station also accepts
+  an `http://` prefix or a host name is unknown.
+- **Sentinel values:** unknown whether the station ever sends a
+  placeholder such as `-9999` instead of an empty value. Such a value
+  would currently be stored as a measurement.
+- **WSLink over HTTPS:** unknown which TLS versions the stations support;
+  the listener uses Python's defaults (TLS 1.2 and newer).
