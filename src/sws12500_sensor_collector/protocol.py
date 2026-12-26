@@ -179,8 +179,12 @@ def _pws_channel_parameters(channel: int) -> tuple[str, str]:
     """Return the temperature and humidity parameters of a channel.
 
     The station reuses the Weather Underground soil parameters for its
-    additional thermo-hygro sensors: ``soiltempf`` / ``soilmoisture`` for
-    the first one, ``soiltemp2f`` / ``soilmoisture2`` for the second, …
+    additional sensors: ``soiltempf`` / ``soilmoisture`` for the first
+    one, ``soiltemp2f`` / ``soilmoisture2`` for the second, …
+
+    The protocol ends at the fourth channel, so a sensor on channel 5 to 7
+    is not sent at all. Their parameters are mapped by the same pattern
+    only in case some firmware does send them.
     """
     suffix = "" if channel == 1 else str(channel)
 

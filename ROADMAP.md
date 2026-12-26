@@ -51,6 +51,11 @@ The station pushes; the collector is an HTTP server.
 | Units | imperial | metric |
 | Transport | plain HTTP | often HTTPS |
 | Sensor state | only a missing or empty value | connection flags, battery levels |
+| Additional sensors | channels 1–4 | channels 1–7 |
+
+PWS/WU has only four slots for additional sensors (`soiltempf`,
+`soiltemp2f`…`soiltemp4f`), so sensors on channels 5–7 never reach the
+collector over this protocol.
 
 The station is configured in AP mode: hold `[SENSOR / WI-FI]` for 6 s,
 join the `PWS-XXXXXX` network and open `http://192.168.1.1`. The SETUP
@@ -110,7 +115,9 @@ upload.
     `solar_radiation` (W/m²), `uv_index`
   - `indoor` (console): `temperature` (°C), `humidity` (%), `pressure`
     (hPa)
-  - `ch1`…`ch7` (additional sensors): `temperature` (°C), `humidity` (%)
+  - `ch1`…`ch7` (additional sensors): `temperature` (°C), `humidity` (%);
+    over PWS/WU only `ch1`…`ch4`, and no `humidity` for sensors that
+    measure only temperature
   - WSLink only: `heat_index`, `wind_chill`, `wbgt` (°C), `rain_hourly`,
     `rain_weekly`, `rain_monthly`, `rain_yearly` (mm) on `outdoor`, and
     `battery_ok` (1 = normal, 0 = low) on every sensor
