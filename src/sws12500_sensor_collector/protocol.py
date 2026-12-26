@@ -51,6 +51,14 @@ REDACTED = "<redacted>"
 # integer field.
 MAX_PLAUSIBLE_MAGNITUDE = 1_000_000.0
 
+# Values outside these limits are placeholders, not measurements. For a
+# sensor without a hygrometer, such as a pool thermometer, a station can
+# send a humidity of 255. Keyed by InfluxDB field name, so the limits hold
+# for every sensor and both protocols.
+FIELD_LIMITS: Mapping[str, tuple[float, float]] = {
+    "humidity": (0.0, 100.0),
+}
+
 
 class Protocol(Enum):
     """Upload protocol spoken by the station."""
@@ -151,6 +159,13 @@ def parse_number(raw: str | None) -> float | None:
     return number
 
 
+def within_limits(field: str, number: float) -> bool:
+    """Return whether a value is possible for the given InfluxDB field."""
+    limits = FIELD_LIMITS.get(field)
+
+    return limits is None or limits[0] <= number <= limits[1]
+
+
 @dataclass(frozen=True, slots=True)
 class FieldSpec:
     """Where one upload parameter is stored and how it is converted."""
@@ -164,8 +179,12 @@ def _pws_channel_parameters(channel: int) -> tuple[str, str]:
     """Return the temperature and humidity parameters of a channel.
 
     The station reuses the Weather Underground soil parameters for its
-    additional thermo-hygro sensors: ``soiltempf`` / ``soilmoisture`` for
-    the first one, ``soiltemp2f`` / ``soilmoisture2`` for the second, …
+    additional sensors: ``soiltempf`` / ``soilmoisture`` for the first
+    one, ``soiltemp2f`` / ``soilmoisture2`` for the second, …
+
+    The protocol ends at the fourth channel, so a sensor on channel 5 to 7
+    is not sent at all. Their parameters are mapped by the same pattern
+    only in case some firmware does send them.
     """
     suffix = "" if channel == 1 else str(channel)
 
@@ -338,6 +357,14 @@ def _collect(
                     raw,
                     parameter,
                 )
+            continue
+
+        if not within_limits(spec.field, number):
+            LOGGER.debug(
+                "Ignoring out-of-range value %r of parameter %s",
+                raw,
+                parameter,
+            )
             continue
 
         values.setdefault(spec.sensor_id, {})[spec.field] = spec.convert(number)

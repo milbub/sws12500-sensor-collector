@@ -2,7 +2,8 @@
 
 A small Python service that receives weather data pushed by a **Sencor
 SWS 12500** weather station (outdoor 7-in-1 sensor, the console's indoor
-sensor and up to seven additional thermo-hygro sensors), converts it to
+sensor and additional sensors on
+[up to seven channels](#additional-sensors-and-channels)), converts it to
 metric units and writes it to **InfluxDB 2.x**. The **Sencor SWS 16600**
 is supported through the WSLink protocol.
 
@@ -154,8 +155,11 @@ The firmware version is shown at the bottom of the SETUP page.
 Stations set up with the WSLink app send to `/data/upload.php` and
 identify themselves with the same Station ID and Station key. In the
 custom server settings of the app enter the address of the collector host
-and the two values from `.env`. Unlike firmware 1.0, these stations accept
-a port, e.g. `192.168.1.50:4443`; set `LISTEN_PORT` to the same number.
+and the two values from `.env`. As the API type choose *WSLink API*; with
+*WUnderground* the station sends PWS/WU, which carries
+[only channels 1–4](#additional-sensors-and-channels). Unlike firmware
+1.0, these stations accept a port, e.g. `192.168.1.50:4443`; set
+`LISTEN_PORT` to the same number.
 
 Many of them only send over HTTPS. The collector then has to serve HTTPS
 itself; a self-signed certificate is normally enough:
@@ -193,6 +197,26 @@ WSLink uploads carry more than PWS/WU ones: hourly to yearly rain totals,
 heat index, wind chill, WBGT, a low-battery flag per sensor, and a
 connection flag per sensor that the collector uses for
 [reachability](#reachability-and-recovery-hold).
+
+### Additional sensors and channels
+
+The console receives up to seven additional sensors, one per channel, but
+the protocol decides how many of them reach the collector:
+
+| Protocol | Channels sent |
+| --- | --- |
+| PWS/WU | 1–4 |
+| WSLink | 1–7 |
+
+PWS/WU is the Weather Underground protocol, which has only four slots for
+additional sensors. A sensor on channel 5, 6 or 7 is shown on the console,
+but the station has no way to send it, so it never appears in the
+collector's output. Either move the sensor to a free channel from 1 to 4,
+or switch the station to WSLink if its firmware supports it.
+
+Sensors that measure only temperature, such as the pool sensor Sencor SWS
+T-POOL PRO, use a channel like any other sensor and are stored without
+`humidity`.
 
 ### Why port 80
 
@@ -285,8 +309,9 @@ shell would not: when `.env` is loaded for a foreground run (see
 variable is lost.
 
 Sensor IDs are fixed: `outdoor` (7-in-1 sensor), `indoor` (console) and
-`ch1`…`ch7` (additional sensors by channel). Names may contain spaces but
-not commas.
+`ch1`…`ch7` (additional sensors by channel; over PWS/WU
+[only `ch1`…`ch4`](#additional-sensors-and-channels)). Names may contain
+spaces but not commas.
 
 Example `.env` with InfluxDB enabled:
 
@@ -366,7 +391,8 @@ One point per sensor and upload:
   | `outdoor` | `rain_hourly`, `rain_weekly`, `rain_monthly`, `rain_yearly` | float | mm |
   | all | `battery_ok` | integer | 1 = normal, 0 = low |
 
-  The last three rows are sent by WSLink stations only.
+  The last three rows are sent by WSLink stations only. Sensors that
+  measure only temperature have no `humidity`.
 
 - **Timestamp:** UTC, taken when the upload was received
 
@@ -422,9 +448,14 @@ printed or written, so InfluxDB only ever contains metric values.
 - An empty, missing or non-numeric value yields no field; it is never
   converted to zero. The same goes for a number beyond ±1 000 000, which
   no quantity of the station can reach.
+- A humidity outside 0–100 % yields no field either. For a sensor that
+  measures only temperature, such as a pool sensor, a station can send a
+  humidity of `255`; only the temperature is stored then.
 - The station reuses the Weather Underground soil parameters for its
   additional sensors: `soiltempf` / `soilmoisture` is channel 1,
-  `soiltemp2f` / `soilmoisture2` channel 2, and so on up to channel 7.
+  `soiltemp2f` / `soilmoisture2` channel 2, and so on up to channel 4. The
+  protocol has no parameters for channels 5–7, see
+  [Additional sensors and channels](#additional-sensors-and-channels).
 - WSLink uploads are already metric. They are stored without conversion,
   only rounded to the same decimals, under the same field names – a
   station can be switched from one protocol to the other without a break
@@ -571,6 +602,7 @@ it is always safe.
 | `Cannot listen on 0.0.0.0:80: … Address already in use` | Another program uses the port: `sudo ss -ltnp 'sport = :80'`. See [Why port 80](#why-port-80). |
 | `The … upload from … contained no sensor values` | The station authenticated but sent no known measurement. Set `LOG_LEVEL=DEBUG` to see the upload as received. |
 | A sensor stays `offline` | The console does not receive it. Check its batteries and channel; unused channels are never listed. |
+| A sensor is shown on the console but never appears in the output | It is on channel 5, 6 or 7 and the station uses PWS/WU, which carries only channels 1–4. See [Additional sensors and channels](#additional-sensors-and-channels). |
 | `(InfluxDB: recovery hold, … left)` after a short dropout | Expected, see [Reachability and recovery hold](#reachability-and-recovery-hold). Lower `INFLUX_RECOVERY_HOLD_SECONDS` or set it to `0` to disable the hold. |
 
 With `LOG_LEVEL=DEBUG` every request and every accepted upload is logged

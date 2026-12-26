@@ -192,6 +192,44 @@ class TestParsePws:
         assert "wind_direction" not in values["outdoor"]
         assert values["outdoor"]["dew_point"] == 10.06
 
+    def test_pool_sensor_has_a_temperature_only(self) -> None:
+        # A pool thermometer measures no humidity; the station fills the
+        # parameter with 255.
+        values = by_sensor(
+            parse_pws(pws_params(soiltemp2f="66.7", soilmoisture2="255"))
+        )
+
+        assert values["ch2"] == {"temperature": 19.28}
+        assert values["ch1"] == {"temperature": 18.89, "humidity": 51}
+
+    def test_placeholder_humidity_alone_is_not_a_reading(self) -> None:
+        # Otherwise a sensor without any measurement would count as reachable.
+        values = by_sensor(parse_pws(pws_params(soiltemp2f="", soilmoisture2="255")))
+
+        assert "ch2" not in values
+
+    @pytest.mark.parametrize("raw", ["-1", "100.5", "101", "255"])
+    def test_impossible_humidity_yields_no_field(self, raw: str) -> None:
+        values = by_sensor(
+            parse_pws(pws_params(humidity=raw, indoorhumidity=raw, soilmoisture=raw))
+        )
+
+        assert "humidity" not in values["outdoor"]
+        assert "humidity" not in values["indoor"]
+        assert values["ch1"] == {"temperature": 18.89}
+
+    @pytest.mark.parametrize(("raw", "expected"), [("0", 0), ("100", 100)])
+    def test_humidity_limits_are_valid_values(self, raw: str, expected: int) -> None:
+        values = by_sensor(parse_pws(pws_params(humidity=raw)))
+
+        assert values["outdoor"]["humidity"] == expected
+
+    def test_only_humidity_is_limited_to_percent(self) -> None:
+        values = by_sensor(parse_pws(pws_params(winddir="255", solarradiation="255")))
+
+        assert values["outdoor"]["wind_direction"] == 255
+        assert values["outdoor"]["solar_radiation"] == 255.0
+
     def test_zero_is_a_value(self) -> None:
         values = by_sensor(
             parse_pws(pws_params(tempf="32", rainin="0", windspeedmph="0.0", UV="0"))
@@ -333,6 +371,25 @@ class TestParseWslink:
         assert "temperature" not in values["outdoor"]
         assert "battery_ok" not in values["outdoor"]
         assert "temperature" not in values["indoor"]
+
+    def test_impossible_humidity_yields_no_field(self) -> None:
+        values = by_sensor(
+            parse_wslink(wslink_params(t1hum="255", inhum="255", t234c1hum="255"))
+        )
+
+        assert "humidity" not in values["outdoor"]
+        assert "humidity" not in values["indoor"]
+        assert values["ch1"] == {"temperature": 18.9, "battery_ok": 0}
+
+    def test_pool_sensor_has_no_humidity(self) -> None:
+        # WSLink leaves the humidity of a pool sensor (type 3) out.
+        (pool,) = parse_wslink(
+            {"t234c5cn": "1", "t234c5tem": "27.4", "t234c5bat": "1", "t234c5tp": "3"}
+        )
+
+        assert pool.sensor_id == "ch5"
+        assert pool.connected is True
+        assert pool.values == {"temperature": 27.4, "battery_ok": 1}
 
     def test_sensor_without_values_and_flag_is_omitted(self) -> None:
         payloads = parse_wslink({"intem": "20", "inhum": "40"})
