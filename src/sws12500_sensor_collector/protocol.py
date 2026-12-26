@@ -51,6 +51,14 @@ REDACTED = "<redacted>"
 # integer field.
 MAX_PLAUSIBLE_MAGNITUDE = 1_000_000.0
 
+# Values outside these limits are placeholders, not measurements. For a
+# sensor without a hygrometer, such as a pool thermometer, a station can
+# send a humidity of 255. Keyed by InfluxDB field name, so the limits hold
+# for every sensor and both protocols.
+FIELD_LIMITS: Mapping[str, tuple[float, float]] = {
+    "humidity": (0.0, 100.0),
+}
+
 
 class Protocol(Enum):
     """Upload protocol spoken by the station."""
@@ -149,6 +157,13 @@ def parse_number(raw: str | None) -> float | None:
         return None
 
     return number
+
+
+def within_limits(field: str, number: float) -> bool:
+    """Return whether a value is possible for the given InfluxDB field."""
+    limits = FIELD_LIMITS.get(field)
+
+    return limits is None or limits[0] <= number <= limits[1]
 
 
 @dataclass(frozen=True, slots=True)
@@ -338,6 +353,14 @@ def _collect(
                     raw,
                     parameter,
                 )
+            continue
+
+        if not within_limits(spec.field, number):
+            LOGGER.debug(
+                "Ignoring out-of-range value %r of parameter %s",
+                raw,
+                parameter,
+            )
             continue
 
         values.setdefault(spec.sensor_id, {})[spec.field] = spec.convert(number)

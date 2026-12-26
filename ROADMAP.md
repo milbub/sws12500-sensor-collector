@@ -86,6 +86,9 @@ Rules:
 - An empty, missing or non-numeric value yields no field; it is never
   converted to zero. The same goes for a number beyond ±1 000 000, which
   no quantity of the station can reach.
+- A humidity outside 0–100 % yields no field either: stations of this
+  family send `255` for a sensor that measures only temperature, such as
+  a pool sensor.
 - WSLink uploads are already metric and are stored without conversion,
   using the same field names and units.
 
@@ -237,8 +240,9 @@ real WSLink station.
 - **URL field:** the README says to enter only the address of the
   collector, as the upstream guide does. Whether the station also accepts
   an `http://` prefix or a host name is unknown.
-- **Sentinel values:** unknown whether the station ever sends a
-  placeholder such as `-9999` instead of an empty value. Such a value
-  would currently be stored as a measurement.
+- **Sentinel values:** a humidity of `255` is known and ignored. Unknown
+  whether the station ever sends a placeholder such as `-9999` for
+  another quantity; such a value would currently be stored as a
+  measurement.
 - **WSLink over HTTPS:** unknown which TLS versions the stations support;
   the listener uses Python's defaults (TLS 1.2 and newer).

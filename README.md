@@ -422,6 +422,9 @@ printed or written, so InfluxDB only ever contains metric values.
 - An empty, missing or non-numeric value yields no field; it is never
   converted to zero. The same goes for a number beyond ±1 000 000, which
   no quantity of the station can reach.
+- A humidity outside 0–100 % yields no field either. For a sensor that
+  measures only temperature, such as a pool sensor, a station can send a
+  humidity of `255`; only the temperature is stored then.
 - The station reuses the Weather Underground soil parameters for its
   additional sensors: `soiltempf` / `soilmoisture` is channel 1,
   `soiltemp2f` / `soilmoisture2` channel 2, and so on up to channel 7.
